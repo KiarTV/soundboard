@@ -1,0 +1,4 @@
+# Keep LF everywhere so prettier --check passes on fresh Windows clones.
+* text=auto eol=lf
+*.png binary
+*.ico binary
