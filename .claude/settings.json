@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/scripts/vault.mjs\" context",
+            "timeout": 10,
+            "statusMessage": "Loading project memory"
+          }
+        ]
+      }
+    ]
+  }
+}
