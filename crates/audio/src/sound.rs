@@ -1,10 +1,12 @@
 use std::io::Cursor;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::registry::CodecRegistry;
+use symphonia::core::common::Tier;
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
@@ -12,6 +14,14 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
 use crate::Error;
+
+/// Symphonia's codecs plus Opus, which Discord's soundboard downloads use.
+static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
+    let mut codecs = CodecRegistry::new();
+    symphonia::default::register_enabled_codecs(&mut codecs);
+    codecs.register_audio_decoder_at_tier::<symphonia_opus::OpusDecoder>(Tier::Fallback);
+    codecs
+});
 
 /// A decoded sound from the local sounds folder.
 pub struct LoadedSound {
@@ -85,8 +95,7 @@ pub fn decode(bytes: Vec<u8>, rate: u32) -> Result<Arc<[f32]>, Error> {
         .as_ref()
         .and_then(|p| p.audio())
         .ok_or_else(|| Error::Unsupported("unknown audio codec".into()))?;
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+    let mut decoder = CODECS.make_audio_decoder(params, &AudioDecoderOptions::default())?;
     let track_id = track.id;
 
     let (mut mono, mut src_rate, mut packet_buf) = (Vec::new(), 0, Vec::new());
@@ -147,6 +156,18 @@ mod tests {
         assert!((up.len() as i64 - 38_400).abs() <= 2, "{}", up.len());
         let peak = up.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.3 && peak <= 1.0, "peak {peak}");
+    }
+
+    #[test]
+    fn decodes_opus_in_ogg() {
+        // Same chime encoded with libopus, like Discord's soundboard downloads.
+        let opus = include_bytes!("../../../fixtures/test-sound-opus.ogg");
+        let data = decode(opus.to_vec(), 48_000).expect("decode opus");
+        assert!(
+            (data.len() as i64 - 38_400).abs() <= 1_000,
+            "{}",
+            data.len()
+        );
     }
 
     #[test]
