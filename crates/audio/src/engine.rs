@@ -34,6 +34,11 @@ pub enum Volume {
     Monitor = 2,
 }
 
+/// Highest gain a volume slider can set (500%).
+pub const MAX_VOLUME: f32 = 5.0;
+/// Sounds play twice as loud as the file at 100%; the limiter catches the peaks.
+const SOUND_BOOST: f32 = 2.0;
+
 struct Volumes([AtomicU32; 3]);
 
 impl Volumes {
@@ -110,9 +115,10 @@ impl Engine {
         self.rate
     }
 
-    /// `value` is a linear gain, clamped to 0..=1.
+    /// `value` is a linear gain, clamped to 0..=[`MAX_VOLUME`].
     pub fn set_volume(&self, which: Volume, value: f32) {
-        self.volumes.0[which as usize].store(value.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        let value = value.clamp(0.0, MAX_VOLUME);
+        self.volumes.0[which as usize].store(value.to_bits(), Ordering::Relaxed);
     }
 
     /// Plays `sound` (mono at [`Self::rate`]) on the cable and the monitor. `pressed` is when the
@@ -280,7 +286,7 @@ fn build_output(
         if let Some(c) = cable.as_mut() {
             c.mic.begin(data.len() / ch);
         }
-        let (mic_gain, sound_gain) = (vols.get(Volume::Mic), vols.get(sound_vol));
+        let (mic_gain, sound_gain) = (vols.get(Volume::Mic), vols.get(sound_vol) * SOUND_BOOST);
         let mut scratch = [0.0f32; CHUNK];
         for out in data.chunks_mut(CHUNK * ch) {
             let buf = &mut scratch[..out.len() / ch];

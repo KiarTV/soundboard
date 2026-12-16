@@ -162,7 +162,8 @@ export function SettingsDrawer({
               <input
                 type="range"
                 min={0}
-                max={100}
+                max={500}
+                step={5}
                 value={Math.round(volumes[which] * 100)}
                 onChange={(e) => changeVolume(which, Number(e.target.value))}
               />

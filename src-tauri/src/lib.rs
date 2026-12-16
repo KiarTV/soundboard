@@ -421,7 +421,7 @@ async fn set_devices(app: AppHandle, mic: String, cable: String, monitor: String
 #[tauri::command]
 fn set_volume(shared: State<Shared>, which: Volume, value: f32) {
     let mut b = shared.lock();
-    let value = value.clamp(0.0, 1.0);
+    let value = value.clamp(0.0, audio::MAX_VOLUME);
     let v = &mut b.settings.volumes;
     match which {
         Volume::Mic => v.mic = value,
