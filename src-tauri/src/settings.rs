@@ -53,11 +53,6 @@ pub fn app_dir() -> PathBuf {
         .join("soundboard")
 }
 
-/// Local stand-in for the shared library until Phase 3.
-pub fn sounds_dir() -> PathBuf {
-    app_dir().join("sounds")
-}
-
 fn settings_path() -> PathBuf {
     app_dir().join("settings.json")
 }

@@ -643,3 +643,15 @@ kbd {
     transform: none;
   }
 }
+
+/* ---------- library ---------- */
+
+.notice .line {
+  display: block;
+}
+
+.app[data-dragging] .board {
+  outline: 2px dashed var(--muted);
+  outline-offset: -10px;
+  border-radius: 12px;
+}

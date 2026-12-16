@@ -41,8 +41,10 @@ export type Snapshot = {
   loading: boolean;
   micMuted: boolean;
   lastLatencyMs: number | null;
-  soundsDir: string;
 };
+
+type Remote = { url: string; key: string; token: string };
+export type LibrarySound = { id: string; name: string; storagePath: string };
 
 export type Target =
   { kind: "sound"; key: string } | { kind: "stopAll" } | { kind: "muteMic" };
@@ -65,8 +67,12 @@ export const api = {
     invoke("suspend_hotkeys", { suspended }),
   setHotkey: (target: Target, combo: string | null) =>
     invoke<Snapshot>("set_hotkey", { target, combo }),
-  reload: () => invoke<Snapshot>("reload"),
-  openSoundsFolder: () => invoke("open_sounds_folder"),
+  syncLibrary: (remote: Remote, sounds: LibrarySound[]) =>
+    invoke<Snapshot>("sync_library", { remote, sounds }),
+  uploadSounds: (remote: Remote, userId: string, paths: string[]) =>
+    invoke<[string, string][]>("upload_sounds", { remote, userId, paths }),
+  openLogin: (url: string, projectUrl: string) =>
+    invoke("open_login", { url, projectUrl }),
 };
 
 export function hotkeyOf(settings: Settings, target: Target): string | null {

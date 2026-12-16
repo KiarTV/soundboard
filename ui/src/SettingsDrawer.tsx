@@ -6,6 +6,8 @@ import {
   type Target,
   type VolumeKey,
 } from "./api";
+import { AccountSection } from "./AccountSection";
+import type { Account } from "./Gate";
 import { Keycaps } from "./Pad";
 
 const VOLUMES: [VolumeKey, string][] = [
@@ -22,6 +24,7 @@ const MODES: [PlayMode, string][] = [
 
 type Props = {
   snap: Snapshot;
+  account: Account;
   latencyMs: number | null;
   onSnap: (s: Snapshot) => void;
   onEditHotkey: (target: Target, label: string) => void;
@@ -30,6 +33,7 @@ type Props = {
 
 export function SettingsDrawer({
   snap,
+  account,
   latencyMs,
   onSnap,
   onEditHotkey,
@@ -202,26 +206,7 @@ export function SettingsDrawer({
           </p>
         </section>
 
-        <section>
-          <h3>Sounds folder</h3>
-          <p className="path">{snap.soundsDir}</p>
-          <div className="row">
-            <button
-              type="button"
-              className="btn"
-              onClick={() => api.openSoundsFolder()}
-            >
-              Open folder
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => api.reload().then(onSnap)}
-            >
-              Reload sounds
-            </button>
-          </div>
-        </section>
+        <AccountSection account={account} />
       </aside>
     </div>
   );

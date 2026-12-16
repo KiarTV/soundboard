@@ -1,4 +1,5 @@
 mod hotkeys;
+mod library;
 mod settings;
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -7,15 +8,19 @@ use std::time::{Duration, Instant};
 use audio::{DeviceInfo, Engine, EngineConfig, PlayMode, Volume};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_global_shortcut::{Shortcut, ShortcutEvent, ShortcutState};
 
 use hotkeys::{Registered, Target};
+use library::{LibrarySound, Remote};
 use settings::{DeviceRef, Settings};
 
 /// Rate used to decode sounds while no engine runs (they are decoded again on start).
 const FALLBACK_RATE: u32 = 48_000;
 
 struct Sound {
+    /// Engine voice id; stays the same while the sound is in the library.
+    id: u32,
     key: String,
     name: String,
     duration_ms: u64,
@@ -28,7 +33,12 @@ struct Board {
     active: ActiveDevices,
     engine: Option<Engine>,
     audio_error: Option<String>,
+    /// The library list the UI sent last; files are in the cache.
+    library: Vec<LibrarySound>,
     sounds: Vec<Sound>,
+    /// Sample rate `sounds` were decoded at.
+    decoded_rate: u32,
+    next_id: u32,
     // The previous library. Its sounds may still be stopping on the audio thread, which must
     // never be the one to free them.
     retired: Vec<Sound>,
@@ -62,7 +72,7 @@ struct Snapshot {
     devices: Vec<DeviceInfo>,
     active_devices: ActiveDevices,
     sounds: Vec<SoundView>,
-    /// `(file name, reason)` for files in the sounds folder that could not be read.
+    /// `(sound name, reason)` for library sounds that could not be downloaded or read.
     failed: Vec<(String, String)>,
     hotkey_errors: Vec<String>,
     audio_running: bool,
@@ -70,7 +80,6 @@ struct Snapshot {
     loading: bool,
     mic_muted: bool,
     last_latency_ms: Option<f64>,
-    sounds_dir: String,
 }
 
 /// Device ids the engine was started with (saved choice or fallback pick).
@@ -118,7 +127,10 @@ impl Board {
             active: ActiveDevices::default(),
             engine: None,
             audio_error: None,
+            library: Vec::new(),
             sounds: Vec::new(),
+            decoded_rate: 0,
+            next_id: 0,
             retired: Vec::new(),
             failed: Vec::new(),
             hotkey_errors: Vec::new(),
@@ -136,11 +148,11 @@ impl Board {
 
     fn play(&mut self, key: &str, pressed: Instant) {
         let mode = self.settings.play_mode;
-        let Some(i) = self.sounds.iter().position(|s| s.key == key) else {
+        let Some(s) = self.sounds.iter().find(|s| s.key == key) else {
             return;
         };
         if let Some(e) = self.engine.as_mut() {
-            e.play(i as u32, &self.sounds[i].data, pressed, mode);
+            e.play(s.id, &s.data, pressed, mode);
         }
     }
 
@@ -230,7 +242,6 @@ impl Board {
             loading: self.loading,
             mic_muted: self.mic_muted,
             last_latency_ms: self.last_latency_ms,
-            sounds_dir: settings::sounds_dir().display().to_string(),
         }
     }
 
@@ -247,36 +258,68 @@ impl Board {
     }
 }
 
-/// Decodes the sounds folder at the engine's rate. Decoding runs without the lock.
-fn reload_sounds(app: &AppHandle) {
+/// Decodes the library from the cache at the engine's rate, reusing sounds already decoded
+/// at that rate. Decoding runs without the lock.
+fn reload_sounds(app: &AppHandle, mut failed: Vec<(String, String)>) {
     let shared = app.state::<Shared>();
-    let rate = {
+    let (rate, library, mut kept) = {
         let mut b = shared.lock();
         b.loading = true;
-        b.engine.as_ref().map_or(FALLBACK_RATE, Engine::rate)
+        let rate = b.engine.as_ref().map_or(FALLBACK_RATE, Engine::rate);
+        let kept: Vec<(String, u32, Arc<[f32]>)> = if b.decoded_rate == rate {
+            b.sounds
+                .iter()
+                .map(|s| (s.key.clone(), s.id, s.data.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (rate, b.library.clone(), kept)
     };
-    let dir = settings::sounds_dir();
-    let loaded = std::fs::create_dir_all(&dir)
-        .map_err(audio::Error::from)
-        .and_then(|_| audio::load_folder(&dir, rate));
+    let mut decoded = Vec::new();
+    for item in &library {
+        if let Some(i) = kept.iter().position(|(key, ..)| *key == item.id) {
+            let (_, id, data) = kept.swap_remove(i);
+            decoded.push((item, Some(id), data));
+            continue;
+        }
+        let file = library::cache_file(item);
+        if !file.exists() {
+            continue; // download failed; already in `failed`
+        }
+        match std::fs::read(&file)
+            .map_err(audio::Error::from)
+            .and_then(|b| audio::decode(b, rate))
+        {
+            Ok(data) => decoded.push((item, None, data)),
+            Err(e) => failed.push((item.name.clone(), e.to_string())),
+        }
+    }
     let mut b = shared.lock();
-    b.stop_all();
-    let (sounds, failed) = match loaded {
-        Ok(f) => (
-            f.sounds
-                .into_iter()
-                .map(|s| Sound {
-                    duration_ms: s.data.len() as u64 * 1000 / u64::from(rate),
-                    key: s.key,
-                    name: s.name,
-                    data: s.data,
-                })
-                .collect(),
-            f.failed,
-        ),
-        Err(e) => (Vec::new(), vec![(dir.display().to_string(), e.to_string())]),
-    };
+    let removed = b
+        .sounds
+        .iter()
+        .any(|s| !decoded.iter().any(|(_, id, _)| *id == Some(s.id)));
+    if removed {
+        // Voices of removed sounds must stop before `retired` lets go of their data.
+        b.stop_all();
+    }
+    let mut sounds: Vec<Sound> = decoded
+        .into_iter()
+        .map(|(item, id, data)| Sound {
+            id: id.unwrap_or_else(|| {
+                b.next_id += 1;
+                b.next_id
+            }),
+            key: item.id.clone(),
+            name: item.name.clone(),
+            duration_ms: data.len() as u64 * 1000 / u64::from(rate),
+            data,
+        })
+        .collect();
+    sounds.sort_by_key(|s| s.name.to_lowercase());
     b.retired = std::mem::replace(&mut b.sounds, sounds);
+    b.decoded_rate = rate;
     b.failed = failed;
     b.loading = false;
 }
@@ -362,7 +405,7 @@ fn spawn_status_loop(app: AppHandle) {
                     .playing()
                     .into_iter()
                     .filter_map(|(id, progress)| {
-                        b.sounds.get(id as usize).map(|s| Playing {
+                        b.sounds.iter().find(|s| s.id == id).map(|s| Playing {
                             key: s.key.clone(),
                             progress,
                         })
@@ -414,7 +457,7 @@ async fn set_devices(app: AppHandle, mic: String, cable: String, monitor: String
         b.save();
         b.start_audio();
     }
-    reload_sounds(&app);
+    reload_sounds(&app, Vec::new());
     app.state::<Shared>().lock().snapshot()
 }
 
@@ -449,11 +492,8 @@ fn play(shared: State<Shared>, key: String) {
 fn preview(shared: State<Shared>, key: String) {
     let mut guard = shared.lock();
     let b = &mut *guard;
-    if let (Some(e), Some(i)) = (
-        b.engine.as_mut(),
-        b.sounds.iter().position(|s| s.key == key),
-    ) {
-        e.preview(i as u32, &b.sounds[i].data);
+    if let (Some(e), Some(s)) = (b.engine.as_mut(), b.sounds.iter().find(|s| s.key == key)) {
+        e.preview(s.id, &s.data);
     }
 }
 
@@ -527,18 +567,43 @@ async fn set_hotkey(
     checked.map(|()| shared.lock().snapshot())
 }
 
+/// Takes the library list from the UI, downloads what is missing and loads it.
 #[tauri::command]
-async fn reload(app: AppHandle) -> Snapshot {
-    reload_sounds(&app);
+async fn sync_library(app: AppHandle, remote: Remote, sounds: Vec<LibrarySound>) -> Snapshot {
+    let failed = library::fetch_missing(&remote, &sounds).await;
+    app.state::<Shared>().lock().library = sounds;
+    reload_sounds(&app, failed);
     app.state::<Shared>().lock().snapshot()
 }
 
+/// Uploads dropped files. Returns `(file name, reason)` for the ones that were refused.
 #[tauri::command]
-fn open_sounds_folder() -> Result<(), String> {
-    let dir = settings::sounds_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+async fn upload_sounds(
+    remote: Remote,
+    user_id: String,
+    paths: Vec<String>,
+) -> Vec<(String, String)> {
+    let mut failed = Vec::new();
+    for path in paths {
+        let file = std::path::Path::new(&path);
+        if let Err(e) = library::upload(&remote, &user_id, file).await {
+            let name = file
+                .file_name()
+                .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
+            failed.push((name, e));
+        }
+    }
+    failed
+}
+
+/// Opens the Discord login page in the browser. Only Supabase's authorize URL is allowed.
+#[tauri::command]
+fn open_login(url: String, project_url: String) -> Result<(), String> {
+    if !url.starts_with(&format!("{project_url}/auth/v1/authorize?")) {
+        return Err("Not a login URL.".into());
+    }
     std::process::Command::new("explorer")
-        .arg(&dir)
+        .arg(&url)
         .spawn()
         .map(drop)
         .map_err(|e| e.to_string())
@@ -547,6 +612,15 @@ fn open_sounds_folder() -> Result<(), String> {
 pub fn run() {
     tracing_subscriber::fmt().init();
     tauri::Builder::default()
+        // First, so a second launch (the browser opening soundboard://auth) hands its URL
+        // to this instance and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_deep_link::init())
         .manage(Shared(Mutex::new(Board::new(Settings::load()))))
         .manage(Registered::default())
         .manage(HotkeyGate::default())
@@ -555,12 +629,21 @@ pub fn run() {
                 .with_handler(on_hotkey)
                 .build();
             app.handle().plugin(shortcuts)?;
+            // Installed builds register soundboard:// in the installer; dev builds do it here.
+            #[cfg(debug_assertions)]
+            app.deep_link().register_all()?;
+            let links = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                for url in event.urls() {
+                    let _ = links.emit("auth-redirect", url.to_string());
+                }
+            });
             let handle = app.handle().clone();
             // Start audio, load sounds and register hotkeys off the main thread; the window
             // shows "loading" until the "snapshot" event arrives.
             std::thread::spawn(move || {
                 handle.state::<Shared>().lock().start_audio();
-                reload_sounds(&handle);
+                reload_sounds(&handle, Vec::new());
                 apply_hotkeys(&handle);
                 emit_snapshot(&handle);
             });
@@ -580,8 +663,9 @@ pub fn run() {
             toggle_mic_mute,
             suspend_hotkeys,
             set_hotkey,
-            reload,
-            open_sounds_folder
+            sync_library,
+            upload_sounds,
+            open_login
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri app");

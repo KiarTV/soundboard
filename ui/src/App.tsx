@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   api,
   hotkeyOf,
@@ -12,12 +13,25 @@ import { HotkeyDialog } from "./HotkeyDialog";
 import { Menu } from "./Menu";
 import { Pad } from "./Pad";
 import { SettingsDrawer } from "./SettingsDrawer";
+import type { Account } from "./Gate";
+import { remote, supabase, type LibraryRow } from "./supabase";
 
 type MenuState = { sound: Sound; x: number; y: number };
 type HotkeyEdit = { target: Target; label: string };
 
-export function App() {
+export function App({ account }: { account: Account }) {
   const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [rows, setRows] = useState<LibraryRow[] | null>(null);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(0);
+  const [uploadErrors, setUploadErrors] = useState<[string, string][]>([]);
+  const [dragging, setDragging] = useState(false);
+  // Latest session without re-running effects on every token refresh.
+  const sessionRef = useRef(account.session);
+  useEffect(() => {
+    sessionRef.current = account.session;
+  });
+  const userId = account.profile.id;
   const [playing, setPlaying] = useState<Record<string, number>>({});
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [query, setQuery] = useState("");
@@ -44,6 +58,66 @@ export function App() {
 
   const onSnap = useCallback((s: Snapshot) => setSnap(s), []);
 
+  // The library: load it, hand it to Rust (which downloads what is missing), and again on
+  // every insert, rename or delete anyone makes.
+  useEffect(() => {
+    let alive = true;
+    async function sync() {
+      const { data, error } = await supabase
+        .from("sounds")
+        .select("id, name, storage_path, uploader");
+      if (!alive) return;
+      if (error)
+        return setLibraryError(`Could not load the library: ${error.message}`);
+      setLibraryError(null);
+      setRows(data);
+      const sounds = data.map((r) => ({
+        id: r.id,
+        name: r.name,
+        storagePath: r.storage_path,
+      }));
+      const next = await api.syncLibrary(remote(sessionRef.current), sounds);
+      if (alive) setSnap(next);
+    }
+    sync();
+    const channel = supabase
+      .channel("sounds")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "sounds" },
+        sync,
+      )
+      .subscribe();
+    return () => {
+      alive = false;
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
+  // Files dropped on the window are uploaded by Rust; the new rows arrive through realtime.
+  useEffect(() => {
+    const stop = getCurrentWebview().onDragDropEvent(async (e) => {
+      if (e.payload.type === "enter" || e.payload.type === "over")
+        setDragging(true);
+      else if (e.payload.type === "leave") setDragging(false);
+      else if (e.payload.type === "drop") {
+        setDragging(false);
+        const paths = e.payload.paths;
+        setUploading((n) => n + paths.length);
+        const failed = await api.uploadSounds(
+          remote(sessionRef.current),
+          userId,
+          paths,
+        );
+        setUploading((n) => n - paths.length);
+        setUploadErrors(failed);
+      }
+    });
+    return () => {
+      stop.then((f) => f());
+    };
+  }, [userId]);
+
   const visible = useMemo(() => {
     if (!snap) return [];
     const q = query.trim().toLowerCase();
@@ -56,6 +130,15 @@ export function App() {
 
   if (!snap) return <div className="app" />;
   const { settings } = snap;
+  const isAdmin = account.profile.role === "admin";
+
+  async function deleteSound(sound: Sound) {
+    const row = rows?.find((r) => r.id === sound.key);
+    if (!row || !window.confirm(`Delete “${sound.name}” for everyone?`)) return;
+    const { error } = await supabase.from("sounds").delete().eq("id", row.id);
+    if (error) return setLibraryError(`Could not delete: ${error.message}`);
+    await supabase.storage.from("sounds").remove([row.storage_path]);
+  }
 
   async function saveHotkey(
     target: Target,
@@ -89,13 +172,17 @@ export function App() {
       ...(combo
         ? [{ label: "Remove hotkey", onSelect: () => saveHotkey(target, null) }]
         : []),
+      ...(isAdmin || rows?.find((r) => r.id === sound.key)?.uploader === userId
+        ? [{ label: "Delete from library", onSelect: () => deleteSound(sound) }]
+        : []),
     ];
   }
 
   const empty = snap.sounds.length === 0;
+  const syncing = rows === null || snap.loading;
 
   return (
-    <div className="app">
+    <div className="app" data-dragging={dragging || undefined}>
       <header className="topbar">
         <span className="wordmark">Soundboard</span>
         <input
@@ -160,14 +247,44 @@ export function App() {
           </button>
         </div>
       )}
+      {libraryError && (
+        <div className="notice" role="alert">
+          <span>{libraryError}</span>
+        </div>
+      )}
+      {uploading > 0 && (
+        <div className="notice quiet" role="status">
+          <span>
+            Uploading {uploading} {uploading === 1 ? "sound" : "sounds"}…
+          </span>
+        </div>
+      )}
+      {uploadErrors.length > 0 && (
+        <div className="notice" role="alert">
+          <span>
+            {uploadErrors.map(([file, reason]) => (
+              <span key={file} className="line">
+                {file}: {reason}
+              </span>
+            ))}
+          </span>
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => setUploadErrors([])}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {snap.failed.length > 0 && (
         <div className="notice quiet">
           <span>
-            Could not read{" "}
-            {snap.failed.length === 1 ? "this file" : "these files"}:{" "}
-            {snap.failed.map(([file, reason]) => (
-              <span key={file} title={reason} className="file">
-                {file}
+            Could not load{" "}
+            {snap.failed.length === 1 ? "this sound" : "these sounds"}:{" "}
+            {snap.failed.map(([name, reason]) => (
+              <span key={name} title={reason} className="file">
+                {name}
               </span>
             ))}
           </span>
@@ -186,31 +303,15 @@ export function App() {
       )}
 
       <main className="board">
-        {snap.loading && empty ? (
-          <p className="empty-text">Loading sounds…</p>
+        {syncing && empty ? (
+          <p className="empty-text">Loading the library…</p>
         ) : empty ? (
           <div className="empty">
             <h1>No sounds yet</h1>
             <p>
-              Put MP3, WAV, OGG or FLAC files into your sounds folder, then
-              reload.
+              Drop MP3, WAV, OGG or FLAC files onto this window to add them for
+              everyone. Up to 15 seconds and 2 MB each.
             </p>
-            <div className="row">
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => api.openSoundsFolder()}
-              >
-                Open sounds folder
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => api.reload().then(setSnap)}
-              >
-                Reload sounds
-              </button>
-            </div>
           </div>
         ) : visible.length === 0 ? (
           <p className="empty-text">
@@ -246,6 +347,7 @@ export function App() {
       {settingsOpen && (
         <SettingsDrawer
           snap={snap}
+          account={account}
           latencyMs={latencyMs ?? snap.lastLatencyMs}
           onSnap={onSnap}
           onEditHotkey={(target, label) => setHotkeyEdit({ target, label })}
