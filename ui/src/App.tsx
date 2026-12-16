@@ -11,8 +11,10 @@ type Device = {
 };
 type Volume = "mic" | "soundsToMic" | "monitor";
 
-// Virtual devices that must not be picked as the real mic by default (Sonar, the cable, ...).
-const VIRTUAL = /sonar|cable|virtual|steam streaming|deskin/i;
+// The cable's own capture side would loop the app into itself, so it is never the default mic.
+// Sonar's "Microphone" is fine: it is the real mic after Sonar's noise cancelling, which also
+// removes the call leaking from the headset into the mic.
+const CABLE = /cable/i;
 
 const VOLUME_LABELS: Record<Volume, string> = {
   mic: "Mic into the cable",
@@ -45,8 +47,8 @@ export function App() {
         const outputs = list.filter((d) => !d.isInput);
         setDevices(list);
         setMic(
-          firstId(inputs, (d) => d.isDefault && !VIRTUAL.test(d.name)) ||
-            firstId(inputs, (d) => !VIRTUAL.test(d.name)),
+          firstId(inputs, (d) => d.isDefault && !CABLE.test(d.name)) ||
+            firstId(inputs, (d) => !CABLE.test(d.name)),
         );
         setCable(firstId(outputs, (d) => /cable input/i.test(d.name)));
         setMonitor(firstId(outputs, (d) => d.isDefault));

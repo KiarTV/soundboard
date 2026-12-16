@@ -326,7 +326,7 @@ The biggest risk is the audio path; Phase 1 tests it before anything else gets b
 | Discord noise suppression eats sounds | Wizard step + a test call check |
 | Unsigned installer that also installs a driver scares friends (SmartScreen) | Clear wizard text; the driver itself is VB-Audio’s signed one |
 | AtlasOS has stripped Windows parts that WASAPI or the driver installer need | Test the driver install on Kiar’s PC first |
-| Kiar’s own PC already runs SteelSeries Sonar virtual devices | Make sure the app picks the real FIFINE K688 and the right cable, not a Sonar device |
+| Kiar’s own PC already runs SteelSeries Sonar virtual devices | Use “SteelSeries Sonar - Microphone” as the app’s mic: the raw FIFINE K688 skips Sonar’s noise cancelling and lets the call leak back to friends (tested 2026-12-16). Never the cable as mic |
 | Shared uploads get spammy or loud | Loudness normalization, caps, admin delete; per-user upload rate limit if needed |
 
 **Open questions (ask Kiar)**

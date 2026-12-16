@@ -41,5 +41,5 @@ Supabase. Full scope, phases and decisions: **PLAN.md**.
 
 ## Environment
 - Kiar's PC runs **AtlasOS** (stripped Windows); if a Windows feature fails, suspect it first.
-- It also has SteelSeries Sonar virtual devices: pick the real FIFINE K688 mic and the
-  VB-Cable device, never a Sonar device.
+- It also runs SteelSeries Sonar: the app mic is "SteelSeries Sonar - Microphone" (the FIFINE
+  after Sonar's noise cancelling), never the raw FIFINE or the cable.
