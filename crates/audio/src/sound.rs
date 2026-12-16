@@ -1,0 +1,100 @@
+use std::io::Cursor;
+use std::sync::Arc;
+
+use rubato::audioadapter_buffers::direct::InterleavedSlice;
+use rubato::{Fft, FixedSync, Resampler};
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::errors::Error as SymError;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+
+use crate::Error;
+
+/// Decodes an audio file into mono f32 at `rate` Hz, ready for the mixer.
+pub fn decode(bytes: Vec<u8>, rate: u32) -> Result<Arc<[f32]>, Error> {
+    let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
+    let mut format = symphonia::default::get_probe().probe(
+        &Hint::new(),
+        mss,
+        FormatOptions::default(),
+        MetadataOptions::default(),
+    )?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| Error::Unsupported("file has no audio track".into()))?;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or_else(|| Error::Unsupported("unknown audio codec".into()))?;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+    let track_id = track.id;
+
+    let (mut mono, mut src_rate, mut packet_buf) = (Vec::new(), 0, Vec::new());
+    while let Some(packet) = format.next_packet()? {
+        if packet.track_id != track_id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(d) => d,
+            Err(SymError::DecodeError(_) | SymError::IoError(_)) => continue, // skip a bad packet
+            Err(e) => return Err(e.into()),
+        };
+        src_rate = decoded.spec().rate();
+        let channels = decoded.spec().channels().count().max(1);
+        decoded.copy_to_vec_interleaved(&mut packet_buf);
+        mono.extend(
+            packet_buf
+                .chunks_exact(channels)
+                .map(|f| f.iter().sum::<f32>() / channels as f32),
+        );
+    }
+    if mono.is_empty() {
+        return Err(Error::Unsupported("file contains no audio".into()));
+    }
+    if src_rate == rate {
+        return Ok(mono.into());
+    }
+    resample(&mono, src_rate, rate).map(Into::into)
+}
+
+fn resample(input: &[f32], from: u32, to: u32) -> Result<Vec<f32>, Error> {
+    let err = |e: &dyn std::fmt::Display| Error::Resample(e.to_string());
+    let mut r = Fft::<f32>::new(from as usize, to as usize, 1024, 1, FixedSync::Input)
+        .map_err(|e| err(&e))?;
+    let mut out = vec![0.0; r.process_all_needed_output_len(input.len())];
+    let inp = InterleavedSlice::new(input, 1, input.len()).map_err(|e| err(&e))?;
+    let frames = out.len();
+    let mut outp = InterleavedSlice::new_mut(&mut out, 1, frames).map_err(|e| err(&e))?;
+    let (_, written) = r
+        .process_all_into_buffer(&inp, &mut outp, input.len(), None)
+        .map_err(|e| err(&e))?;
+    out.truncate(written);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_WAV: &[u8] = include_bytes!("../../../fixtures/test-sound.wav");
+
+    #[test]
+    fn decodes_and_resamples_the_test_sound() {
+        // Fixture: 0.8 s, 44.1 kHz, mono.
+        let same = decode(TEST_WAV.to_vec(), 44_100).expect("decode");
+        assert_eq!(same.len(), 35_280);
+        let up = decode(TEST_WAV.to_vec(), 48_000).expect("resample");
+        assert!((up.len() as i64 - 38_400).abs() <= 2, "{}", up.len());
+        let peak = up.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak > 0.3 && peak <= 1.0, "peak {peak}");
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(decode(vec![0; 64], 48_000).is_err());
+    }
+}

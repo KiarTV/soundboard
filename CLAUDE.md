@@ -11,6 +11,8 @@ Supabase. Full scope, phases and decisions: **PLAN.md**.
 - Check current docs with Context7 before using a crate or package API (Tauri v2, `cpal`,
   `symphonia`, `ebur128`, `rubato`, `ringbuf` change often).
 - Show real verification (latency log, test output), never "should work".
+- Test small things yourself (app starts, window opens, a device shows up) and keep going;
+  hand over to Kiar only what needs him: hearing audio, a Discord call, a friend's PC.
 - Never `git push` or open PRs unless Kiar asks.
 
 ## Architecture rules

@@ -12,6 +12,7 @@ Long-term memory for Claude Code in this project. Rules: the `vault` skill in
 ## Memory
 - [[now]] — current state, in progress, next
 - [[gotchas]] — traps, one line each
+- [[audio-engine]] — streams, ring buffers, mixer, measured latency floor
 
 ## Notes
 None yet. One line per note: a wikilink, then what it is for.
