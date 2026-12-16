@@ -1,0 +1,5 @@
+*.md
+docs/
+pnpm-lock.yaml
+src-tauri/gen/
+scripts/vault.mjs

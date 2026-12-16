@@ -1,0 +1,18 @@
+node_modules/
+dist/
+target/
+src-tauri/gen/
+*.log
+
+# Claude Code local files
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
+# Obsidian per-user state
+docs/.obsidian/workspace*.json
+docs/.obsidian/cache
+docs/.trash/
+
+# Public repo: vault memory and session logs stay on Kiar's PC
+docs/memory/
+docs/sessions/
