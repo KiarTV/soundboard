@@ -12,6 +12,7 @@ Supabase. Full scope, phases and decisions: **PLAN.md**.
   `symphonia`, `ebur128`, `rubato`, `ringbuf` change often).
 - Show real verification (latency log, test output), never "should work".
 - Test small things yourself (app starts, window opens, a device shows up) and keep going;
+  keep it a quick smoke test, not detailed UI automation (Kiar, 2026-12-17);
   hand over to Kiar only what needs him: hearing audio, a Discord call, a friend's PC.
 - Never `git push` or open PRs unless Kiar asks.
 

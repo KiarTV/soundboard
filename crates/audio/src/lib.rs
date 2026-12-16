@@ -8,7 +8,8 @@ mod sound;
 
 pub use devices::{DeviceInfo, list_devices};
 pub use engine::{Engine, EngineConfig, Volume};
-pub use sound::decode;
+pub use mixer::PlayMode;
+pub use sound::{LoadedFolder, LoadedSound, decode, load_folder};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -22,6 +23,8 @@ pub enum Error {
     Decode(#[from] symphonia::core::errors::Error),
     #[error("could not resample sound: {0}")]
     Resample(String),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
     #[error("audio thread stopped unexpectedly")]
     ThreadGone,
 }

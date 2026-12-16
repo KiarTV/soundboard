@@ -1,166 +1,265 @@
-// Phase 1 audio test screen. The real board and its look come in Phase 2.
-import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import {
+  api,
+  hotkeyOf,
+  type Playing,
+  type Snapshot,
+  type Sound,
+  type Target,
+} from "./api";
+import { HotkeyDialog } from "./HotkeyDialog";
+import { Menu } from "./Menu";
+import { Pad } from "./Pad";
+import { SettingsDrawer } from "./SettingsDrawer";
 
-type Device = {
-  id: string;
-  name: string;
-  isInput: boolean;
-  isDefault: boolean;
-};
-type Volume = "mic" | "soundsToMic" | "monitor";
-
-// The cable's own capture side would loop the app into itself, so it is never the default mic.
-// Sonar's "Microphone" is fine: it is the real mic after Sonar's noise cancelling, which also
-// removes the call leaking from the headset into the mic.
-const CABLE = /cable/i;
-
-const VOLUME_LABELS: Record<Volume, string> = {
-  mic: "Mic into the cable",
-  soundsToMic: "Sounds into the cable",
-  monitor: "Sounds on my headset",
-};
-
-function firstId(devices: Device[], match: (d: Device) => boolean): string {
-  return devices.find(match)?.id ?? "";
-}
+type MenuState = { sound: Sound; x: number; y: number };
+type HotkeyEdit = { target: Target; label: string };
 
 export function App() {
-  const [devices, setDevices] = useState<Device[]>([]);
-  const [mic, setMic] = useState("");
-  const [cable, setCable] = useState("");
-  const [monitor, setMonitor] = useState("");
-  const [volumes, setVolumes] = useState<Record<Volume, number>>({
-    mic: 100,
-    soundsToMic: 100,
-    monitor: 100,
-  });
-  const [running, setRunning] = useState(false);
-  const [status, setStatus] = useState("Stopped");
-  const [latency, setLatency] = useState<number | null>(null);
+  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [playing, setPlaying] = useState<Record<string, number>>({});
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [hotkeyEdit, setHotkeyEdit] = useState<HotkeyEdit | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
-    invoke<Device[]>("list_devices").then(
-      (list) => {
-        const inputs = list.filter((d) => d.isInput);
-        const outputs = list.filter((d) => !d.isInput);
-        setDevices(list);
-        setMic(
-          firstId(inputs, (d) => d.isDefault && !CABLE.test(d.name)) ||
-            firstId(inputs, (d) => !CABLE.test(d.name)),
-        );
-        setCable(firstId(outputs, (d) => /cable input/i.test(d.name)));
-        setMonitor(firstId(outputs, (d) => d.isDefault));
-      },
-      (e) => setStatus(`Could not list devices: ${e}`),
-    );
-    const unlisten = listen<number>("latency", (e) => setLatency(e.payload));
+    api.snapshot().then(setSnap);
+    const stops = [
+      listen<Snapshot>("snapshot", (e) => setSnap(e.payload)),
+      listen<Playing[]>("playing", (e) =>
+        setPlaying(
+          Object.fromEntries(e.payload.map((p) => [p.key, p.progress])),
+        ),
+      ),
+      listen<number>("latency", (e) => setLatencyMs(e.payload)),
+    ];
     return () => {
-      unlisten.then((stop) => stop());
+      stops.forEach((stop) => stop.then((f) => f()));
     };
   }, []);
 
-  async function start() {
-    setStatus("Startingâ€¦");
+  const onSnap = useCallback((s: Snapshot) => setSnap(s), []);
+
+  const visible = useMemo(() => {
+    if (!snap) return [];
+    const q = query.trim().toLowerCase();
+    return snap.sounds.filter(
+      (s) =>
+        (!q || s.name.toLowerCase().includes(q)) &&
+        (!favoritesOnly || snap.settings.favorites.includes(s.key)),
+    );
+  }, [snap, query, favoritesOnly]);
+
+  if (!snap) return <div className="app" />;
+  const { settings } = snap;
+
+  async function saveHotkey(
+    target: Target,
+    combo: string | null,
+  ): Promise<string | null> {
     try {
-      const rate = await invoke<number>("start_engine", {
-        mic,
-        cable,
-        monitor,
-      });
-      for (const [which, value] of Object.entries(volumes)) {
-        await invoke("set_volume", { which, value: value / 100 });
-      }
-      setRunning(true);
-      setStatus(`Running at ${rate} Hz`);
+      setSnap(await api.setHotkey(target, combo));
+      return null;
     } catch (e) {
-      setRunning(false);
-      setStatus(`Could not start: ${e}`);
+      return String(e);
     }
   }
 
-  function changeVolume(which: Volume, value: number) {
-    setVolumes((v) => ({ ...v, [which]: value }));
-    if (running) invoke("set_volume", { which, value: value / 100 });
+  function menuItems(sound: Sound) {
+    const favorite = settings.favorites.includes(sound.key);
+    const combo = settings.hotkeys[sound.key];
+    const target: Target = { kind: "sound", key: sound.key };
+    return [
+      {
+        label: "Play on my headset only",
+        onSelect: () => api.preview(sound.key),
+      },
+      {
+        label: favorite ? "Remove from favorites" : "Add to favorites",
+        onSelect: () => api.toggleFavorite(sound.key).then(setSnap),
+      },
+      {
+        label: combo ? "Change hotkey…" : "Set hotkey…",
+        onSelect: () => setHotkeyEdit({ target, label: sound.name }),
+      },
+      ...(combo
+        ? [{ label: "Remove hotkey", onSelect: () => saveHotkey(target, null) }]
+        : []),
+    ];
   }
 
-  const select = (
-    label: string,
-    value: string,
-    onChange: (id: string) => void,
-    input: boolean,
-  ) => (
-    <p>
-      <label>
-        {label}{" "}
-        <select value={value} onChange={(e) => onChange(e.target.value)}>
-          <option value="">Chooseâ€¦</option>
-          {devices
-            .filter((d) => d.isInput === input)
-            .map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
-        </select>
-      </label>
-    </p>
-  );
-
-  const hasCable = devices.some(
-    (d) => !d.isInput && /cable input/i.test(d.name),
-  );
+  const empty = snap.sounds.length === 0;
 
   return (
-    <main>
-      <h1>Audio test</h1>
-      {select("Real mic", mic, setMic, true)}
-      {select("Virtual cable (CABLE Input)", cable, setCable, false)}
-      {!hasCable && devices.length > 0 && (
-        <p>
-          VB-Cable is not installed. Install it from vb-audio.com, restart the
-          PC if asked, then restart this app.
-        </p>
-      )}
-      {select("Headset (monitor)", monitor, setMonitor, false)}
-      <p>
-        <button onClick={start} disabled={!mic || !cable || !monitor}>
-          {running ? "Restart audio" : "Start audio"}
+    <div className="app">
+      <header className="topbar">
+        <span className="wordmark">Soundboard</span>
+        <input
+          type="search"
+          className="search"
+          placeholder="Search sounds"
+          aria-label="Search sounds"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <div className="segmented" role="group" aria-label="Show">
+          <button
+            type="button"
+            aria-pressed={!favoritesOnly}
+            onClick={() => setFavoritesOnly(false)}
+          >
+            All
+          </button>
+          <button
+            type="button"
+            aria-pressed={favoritesOnly}
+            onClick={() => setFavoritesOnly(true)}
+          >
+            Favorites
+          </button>
+        </div>
+        <span className="spacer" />
+        <button
+          type="button"
+          className="mic"
+          aria-pressed={snap.micMuted}
+          onClick={() => api.toggleMicMute().then(setSnap)}
+        >
+          <span className="mic-dot" aria-hidden />
+          {snap.micMuted ? "Voice muted" : "Voice on"}
         </button>
-      </p>
-      <p role="status">{status}</p>
-
-      {(Object.keys(VOLUME_LABELS) as Volume[]).map((which) => (
-        <p key={which}>
-          <label>
-            {VOLUME_LABELS[which]}{" "}
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={volumes[which]}
-              onChange={(e) => changeVolume(which, Number(e.target.value))}
-            />{" "}
-            {volumes[which]}%
-          </label>
-        </p>
-      ))}
-
-      <p>
-        <button onClick={() => invoke("play_test")} disabled={!running}>
-          Play test sound
-        </button>{" "}
-        <button onClick={() => invoke("stop_all")} disabled={!running}>
+        <button
+          type="button"
+          className="btn stop-all"
+          onClick={() => api.stopAll()}
+        >
           Stop all
         </button>
-      </p>
-      <p>
-        Ctrl+Alt+Shift+S plays the test sound too, also while a game has focus.
-      </p>
-      <p aria-live="polite">
-        Last latency: {latency === null ? "â€”" : `${latency.toFixed(1)} ms`}
-      </p>
-    </main>
+        <button
+          type="button"
+          className="btn quiet"
+          onClick={() => setSettingsOpen(true)}
+        >
+          Settings
+        </button>
+      </header>
+
+      {snap.audioError && !snap.loading && (
+        <div className="notice" role="alert">
+          <span>{snap.audioError}</span>
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => setSettingsOpen(true)}
+          >
+            Open settings
+          </button>
+        </div>
+      )}
+      {snap.failed.length > 0 && (
+        <div className="notice quiet">
+          <span>
+            Could not read{" "}
+            {snap.failed.length === 1 ? "this file" : "these files"}:{" "}
+            {snap.failed.map(([file, reason]) => (
+              <span key={file} title={reason} className="file">
+                {file}
+              </span>
+            ))}
+          </span>
+        </div>
+      )}
+      {snap.hotkeyErrors.length > 0 && (
+        <div className="notice quiet">
+          <span>
+            Another app uses {snap.hotkeyErrors.join(", ")}, so{" "}
+            {snap.hotkeyErrors.length === 1
+              ? "that hotkey does"
+              : "those hotkeys do"}{" "}
+            nothing here. Pick a different combination.
+          </span>
+        </div>
+      )}
+
+      <main className="board">
+        {snap.loading && empty ? (
+          <p className="empty-text">Loading sounds…</p>
+        ) : empty ? (
+          <div className="empty">
+            <h1>No sounds yet</h1>
+            <p>
+              Put MP3, WAV, OGG or FLAC files into your sounds folder, then
+              reload.
+            </p>
+            <div className="row">
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => api.openSoundsFolder()}
+              >
+                Open sounds folder
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => api.reload().then(setSnap)}
+              >
+                Reload sounds
+              </button>
+            </div>
+          </div>
+        ) : visible.length === 0 ? (
+          <p className="empty-text">
+            {favoritesOnly && !query
+              ? "No favorites yet. Right-click a sound to add it."
+              : `No sound matches “${query}”.`}
+          </p>
+        ) : (
+          <div className="grid">
+            {visible.map((s) => (
+              <Pad
+                key={s.key}
+                sound={s}
+                progress={playing[s.key]}
+                combo={settings.hotkeys[s.key] ?? null}
+                favorite={settings.favorites.includes(s.key)}
+                onPlay={() => api.play(s.key)}
+                onMenu={(x, y) => setMenu({ sound: s, x, y })}
+              />
+            ))}
+          </div>
+        )}
+      </main>
+
+      {menu && (
+        <Menu
+          x={menu.x}
+          y={menu.y}
+          items={menuItems(menu.sound)}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {settingsOpen && (
+        <SettingsDrawer
+          snap={snap}
+          latencyMs={latencyMs ?? snap.lastLatencyMs}
+          onSnap={onSnap}
+          onEditHotkey={(target, label) => setHotkeyEdit({ target, label })}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {hotkeyEdit && (
+        <HotkeyDialog
+          label={hotkeyEdit.label}
+          current={hotkeyOf(settings, hotkeyEdit.target)}
+          onSave={(combo) => saveHotkey(hotkeyEdit.target, combo)}
+          onClose={() => setHotkeyEdit(null)}
+        />
+      )}
+    </div>
   );
 }

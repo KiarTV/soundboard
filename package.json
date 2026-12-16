@@ -9,9 +9,11 @@
     "tauri": "tauri",
     "lint": "eslint .",
     "format": "prettier --write . && cargo fmt --all",
-    "check": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && eslint . && prettier --check . && tsc --noEmit"
+    "check": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && eslint . && prettier --check . && tsc --noEmit && vitest run",
+    "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource-variable/archivo": "^5.3.1",
     "@tauri-apps/api": "^2.13.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
@@ -28,6 +30,7 @@
     "prettier": "^3.10.3",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.76.0",
-    "vite": "^8.4.4"
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
   }
 }

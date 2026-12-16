@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -10,7 +10,7 @@ use ringbuf::{HeapCons, HeapProd, HeapRb};
 
 use crate::Error;
 use crate::devices::find_device;
-use crate::mixer::{MicReader, Mixer, soft_limit};
+use crate::mixer::{MAX_VOICES, MicReader, Mixer, NO_VOICE, PlayMode, soft_limit};
 
 /// Samples processed per inner loop in an output callback (stack buffer, no allocation).
 const CHUNK: usize = 512;
@@ -47,6 +47,7 @@ enum Command {
         id: u32,
         sound: Arc<[f32]>,
         pressed: Instant,
+        mode: PlayMode,
     },
     StopAll,
 }
@@ -59,6 +60,7 @@ pub struct Engine {
     cmds: [HeapProd<Command>; 2],
     volumes: Arc<Volumes>,
     latency: HeapCons<Duration>,
+    voices: Arc<[AtomicU64; MAX_VOICES]>,
     stop: Option<mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -73,11 +75,13 @@ impl Engine {
         let (latency_tx, latency_rx) = HeapRb::<Duration>::new(64).split();
         let (ready_tx, ready_rx) = mpsc::channel();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
-        let vols = volumes.clone();
+        let voices: Arc<[AtomicU64; MAX_VOICES]> =
+            Arc::new(std::array::from_fn(|_| AtomicU64::new(NO_VOICE)));
+        let (vols, published) = (volumes.clone(), voices.clone());
         let thread = std::thread::Builder::new()
             .name("audio-streams".into())
             .spawn(move || {
-                match open_streams(&cfg, vols, cable_rx, monitor_rx, latency_tx) {
+                match open_streams(&cfg, vols, cable_rx, monitor_rx, latency_tx, published) {
                     Ok((rate, streams)) => {
                         let _ = ready_tx.send(Ok(rate));
                         let _ = stop_rx.recv(); // returns when the engine is dropped
@@ -95,6 +99,7 @@ impl Engine {
             cmds: [cable_tx, monitor_tx],
             volumes,
             latency: latency_rx,
+            voices,
             stop: Some(stop_tx),
             thread: Some(thread),
         })
@@ -113,11 +118,37 @@ impl Engine {
     /// Plays `sound` (mono at [`Self::rate`]) on the cable and the monitor. `pressed` is when the
     /// trigger happened, for the latency log. Keep your own clone of `sound` alive while it
     /// plays, so the audio thread never frees memory.
-    pub fn play(&mut self, id: u32, sound: &Arc<[f32]>, pressed: Instant) {
+    pub fn play(&mut self, id: u32, sound: &Arc<[f32]>, pressed: Instant, mode: PlayMode) {
         for c in &mut self.cmds {
             let sound = sound.clone();
-            let _ = c.try_push(Command::Play { id, sound, pressed });
+            let _ = c.try_push(Command::Play {
+                id,
+                sound,
+                pressed,
+                mode,
+            });
         }
+    }
+
+    /// Plays `sound` on the headset only, for listening before using it.
+    pub fn preview(&mut self, id: u32, sound: &Arc<[f32]>) {
+        let (sound, pressed, mode) = (sound.clone(), Instant::now(), PlayMode::Restart);
+        let _ = self.cmds[1].try_push(Command::Play {
+            id,
+            sound,
+            pressed,
+            mode,
+        });
+    }
+
+    /// Sounds playing into the cable as `(id, progress 0..1)`.
+    pub fn playing(&self) -> Vec<(u32, f32)> {
+        self.voices
+            .iter()
+            .map(|v| v.load(Ordering::Relaxed))
+            .filter(|&v| v != NO_VOICE)
+            .map(|v| ((v >> 32) as u32, (v & 0xFFFF_FFFF) as f32 / 65536.0))
+            .collect()
     }
 
     pub fn stop_all(&mut self) {
@@ -148,6 +179,7 @@ fn open_streams(
     cable_cmds: HeapCons<Command>,
     monitor_cmds: HeapCons<Command>,
     latency: HeapProd<Duration>,
+    voices: Arc<[AtomicU64; MAX_VOICES]>,
 ) -> Result<(u32, [cpal::Stream; 3]), Error> {
     let mic_dev = find_device(&cfg.mic)?;
     let mic_cfg = mic_dev.default_input_config()?;
@@ -172,25 +204,22 @@ fn open_streams(
         None,
     )?;
 
-    let prime = rate as usize / 100; // 10 ms of mic jitter buffer
-    let mic_reader = MicReader::new(mic_rx, prime);
+    let cable_only = CableOnly {
+        mic: MicReader::new(mic_rx, rate as usize / 100), // 10 ms of mic jitter buffer
+        latency,
+        voices,
+    };
     let cable = build_output(
         &cfg.cable,
         rate,
-        Some(mic_reader),
-        cable_cmds,
-        Some(latency),
-        vols.clone(),
-        Volume::SoundsToMic,
+        Input(cable_cmds, vols.clone(), Volume::SoundsToMic),
+        Some(cable_only),
     )?;
     let monitor = build_output(
         &cfg.monitor,
         rate,
+        Input(monitor_cmds, vols, Volume::Monitor),
         None,
-        monitor_cmds,
-        None,
-        vols,
-        Volume::Monitor,
     )?;
     for s in [&mic, &cable, &monitor] {
         s.play()?;
@@ -198,14 +227,21 @@ fn open_streams(
     Ok((rate, [mic, cable, monitor]))
 }
 
+/// What only the cable output does: mix in the mic, log latency, publish what is playing.
+struct CableOnly {
+    mic: MicReader,
+    latency: HeapProd<Duration>,
+    voices: Arc<[AtomicU64; MAX_VOICES]>,
+}
+
+/// An output's command queue with the volumes it reads and which one scales its sounds.
+struct Input(HeapCons<Command>, Arc<Volumes>, Volume);
+
 fn build_output(
     id: &str,
     rate: u32,
-    mut mic: Option<MicReader>,
-    mut cmds: HeapCons<Command>,
-    mut latency: Option<HeapProd<Duration>>,
-    vols: Arc<Volumes>,
-    sound_vol: Volume,
+    Input(mut cmds, vols, sound_vol): Input,
+    mut cable: Option<CableOnly>,
 ) -> Result<cpal::Stream, Error> {
     let dev = find_device(id)?;
     let ch = dev.default_output_config()?.channels() as usize;
@@ -214,7 +250,6 @@ fn build_output(
     let config = StreamConfig {
         channels: ch as u16,
         sample_rate: rate,
-        // Shared mode clamps any requested size to the device minimum (~22 ms), so ask for that.
         // Shared mode clamps any requested size to the device minimum (measured: ~32 ms queued
         // on every device here), so a fixed size gains nothing.
         buffer_size: BufferSize::Default,
@@ -226,25 +261,32 @@ fn build_output(
         let ahead = ts.playback.saturating_duration_since(ts.callback);
         while let Some(cmd) = cmds.try_pop() {
             match cmd {
-                Command::Play { id, sound, pressed } => {
-                    mixer.play(id, sound);
-                    if let Some(l) = latency.as_mut() {
-                        let _ = l.try_push(now.saturating_duration_since(pressed) + ahead);
+                Command::Play {
+                    id,
+                    sound,
+                    pressed,
+                    mode,
+                } => {
+                    mixer.play(id, sound, mode);
+                    if let Some(c) = cable.as_mut() {
+                        let _ = c
+                            .latency
+                            .try_push(now.saturating_duration_since(pressed) + ahead);
                     }
                 }
                 Command::StopAll => mixer.stop_all(),
             }
         }
-        if let Some(m) = mic.as_mut() {
-            m.begin(data.len() / ch);
+        if let Some(c) = cable.as_mut() {
+            c.mic.begin(data.len() / ch);
         }
         let (mic_gain, sound_gain) = (vols.get(Volume::Mic), vols.get(sound_vol));
         let mut scratch = [0.0f32; CHUNK];
         for out in data.chunks_mut(CHUNK * ch) {
             let buf = &mut scratch[..out.len() / ch];
             buf.fill(0.0);
-            if let Some(m) = mic.as_mut() {
-                m.read(buf);
+            if let Some(c) = cable.as_mut() {
+                c.mic.read(buf);
                 buf.iter_mut().for_each(|s| *s *= mic_gain);
             }
             mixer.mix_into(buf, sound_gain);
@@ -255,6 +297,9 @@ fn build_output(
                     *x = if i < 2 { s } else { 0.0 };
                 }
             }
+        }
+        if let Some(c) = cable.as_ref() {
+            mixer.publish(&c.voices);
         }
     };
     Ok(dev.build_output_stream::<f32, _, _>(

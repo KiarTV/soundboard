@@ -101,7 +101,7 @@ fn main() {
     for i in 0..10 {
         rx.try_iter().count();
         let pressed = Instant::now();
-        engine.play(1, &sound, pressed);
+        engine.play(1, &sound, pressed, audio::PlayMode::Restart);
         sleep(Duration::from_millis(1100));
         let onset = rx
             .try_iter()

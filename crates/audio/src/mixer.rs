@@ -2,11 +2,28 @@
 //! Nothing here allocates.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ringbuf::HeapCons;
 use ringbuf::traits::{Consumer, Observer};
 
-pub(crate) const MAX_VOICES: usize = 8;
+pub const MAX_VOICES: usize = 8;
+
+/// What a press does to a sound that is already playing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlayMode {
+    /// Start it again from the beginning.
+    #[default]
+    Restart,
+    /// Play another copy on top.
+    Overlap,
+    /// Stop it.
+    Stop,
+}
+
+/// Value of a free slot in [`Mixer::publish`].
+pub(crate) const NO_VOICE: u64 = u64::MAX;
 
 struct Voice {
     id: u32,
@@ -21,14 +38,21 @@ pub(crate) struct Mixer {
 }
 
 impl Mixer {
-    /// Starts a sound. A sound that is already playing restarts; with all voices busy the one
-    /// that has played longest is replaced.
+    /// Starts a sound, or restarts / stops it if it is already playing (see [`PlayMode`]).
+    /// With all voices busy the one that has played longest is replaced.
     /// The caller keeps its own `Arc` clone, so dropping a voice here never frees memory.
-    pub(crate) fn play(&mut self, id: u32, data: Arc<[f32]>) {
-        let slot = self
-            .voices
-            .iter()
-            .position(|v| v.as_ref().is_some_and(|v| v.id == id))
+    pub(crate) fn play(&mut self, id: u32, data: Arc<[f32]>, mode: PlayMode) {
+        let is_id = |v: &Option<Voice>| v.as_ref().is_some_and(|v| v.id == id);
+        let playing = self.voices.iter().position(is_id);
+        if mode == PlayMode::Stop && playing.is_some() {
+            self.voices
+                .iter_mut()
+                .filter(|v| is_id(v))
+                .for_each(|v| *v = None);
+            return;
+        }
+        let slot = playing
+            .filter(|_| mode == PlayMode::Restart)
             .or_else(|| self.voices.iter().position(Option::is_none))
             .unwrap_or_else(|| {
                 (0..MAX_VOICES)
@@ -40,6 +64,17 @@ impl Mixer {
 
     pub(crate) fn stop_all(&mut self) {
         self.voices = Default::default();
+    }
+
+    /// Writes every slot as `id << 32 | progress` (progress in 1/65536 of the sound), or
+    /// [`NO_VOICE`], so other threads can show what is playing.
+    pub(crate) fn publish(&self, out: &[AtomicU64; MAX_VOICES]) {
+        for (slot, out) in self.voices.iter().zip(out) {
+            let value = slot.as_ref().map_or(NO_VOICE, |v| {
+                (u64::from(v.id) << 32) | (v.pos as u64 * 65536 / v.data.len().max(1) as u64)
+            });
+            out.store(value, Ordering::Relaxed);
+        }
     }
 
     /// Adds every playing voice times `gain` onto `buf` and advances them.
@@ -121,8 +156,8 @@ mod tests {
     #[test]
     fn voices_mix_and_finish() {
         let mut m = Mixer::default();
-        m.play(1, sound(3, 0.5));
-        m.play(2, sound(5, 0.25));
+        m.play(1, sound(3, 0.5), PlayMode::Restart);
+        m.play(2, sound(5, 0.25), PlayMode::Restart);
         let mut buf = [0.0; 4];
         m.mix_into(&mut buf, 1.0);
         assert_eq!(buf, [0.75, 0.75, 0.75, 0.25]);
@@ -135,20 +170,43 @@ mod tests {
     #[test]
     fn same_sound_restarts_and_full_board_replaces_oldest() {
         let mut m = Mixer::default();
-        m.play(1, sound(10, 1.0));
+        m.play(1, sound(10, 1.0), PlayMode::Restart);
         m.mix_into(&mut [0.0; 4], 1.0);
-        m.play(1, sound(10, 1.0));
+        m.play(1, sound(10, 1.0), PlayMode::Restart);
         assert_eq!(m.voices.iter().flatten().count(), 1);
         assert_eq!(m.voices[0].as_ref().map(|v| v.pos), Some(0));
 
         m.mix_into(&mut [0.0; 2], 1.0); // voice 1 is now the oldest
         for id in 2..=MAX_VOICES as u32 {
-            m.play(id, sound(10, 1.0));
+            m.play(id, sound(10, 1.0), PlayMode::Restart);
         }
-        m.play(99, sound(10, 1.0));
+        m.play(99, sound(10, 1.0), PlayMode::Restart);
         let ids: Vec<u32> = m.voices.iter().flatten().map(|v| v.id).collect();
         assert_eq!(ids.len(), MAX_VOICES);
         assert!(!ids.contains(&1) && ids.contains(&99));
+    }
+
+    #[test]
+    fn overlap_and_stop_modes() {
+        let mut m = Mixer::default();
+        m.play(1, sound(10, 1.0), PlayMode::Overlap);
+        m.play(1, sound(10, 1.0), PlayMode::Overlap);
+        assert_eq!(m.voices.iter().flatten().count(), 2);
+        m.play(1, sound(10, 1.0), PlayMode::Stop);
+        assert_eq!(m.voices.iter().flatten().count(), 0);
+        m.play(1, sound(10, 1.0), PlayMode::Stop);
+        assert_eq!(m.voices.iter().flatten().count(), 1);
+    }
+
+    #[test]
+    fn publish_reports_id_and_progress() {
+        let mut m = Mixer::default();
+        m.play(7, sound(4, 1.0), PlayMode::Restart);
+        m.mix_into(&mut [0.0; 1], 1.0);
+        let out: [AtomicU64; MAX_VOICES] = Default::default();
+        m.publish(&out);
+        assert_eq!(out[0].load(Ordering::Relaxed), (7 << 32) | 16384);
+        assert_eq!(out[1].load(Ordering::Relaxed), NO_VOICE);
     }
 
     #[test]
