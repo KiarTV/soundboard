@@ -49,7 +49,7 @@ The mic and hotkeys feed the Rust mixer directly; the UI only sends commands. Su
 | App shell | Tauri v2, NSIS installer, `tauri-plugin-updater`, `tauri-plugin-deep-link`, `tauri-plugin-global-shortcut` |
 | UI | React + TypeScript, own visual design, decided in Phase 2 |
 | Audio I/O | `cpal` (WASAPI), `ringbuf`, `rubato` |
-| Decode / analyze / encode | `symphonia`, `ebur128`, Opus encoder (`opus` crate or bundled `ffmpeg` sidecar, decide in Phase 4) |
+| Decode / analyze / encode | `symphonia`, `ebur128`, `opus` crate (bundled libopus, ADR 0006) + `ogg` |
 | Backend | Supabase: Auth (email code), Postgres, Storage, Realtime |
 | Virtual mic | VB-Cable, bundled installer |
 | Releases | GitHub Releases, `pnpm release <version>` |
@@ -162,7 +162,7 @@ One window with a grid of sound buttons, plus a tray icon; its look is designed 
 
 **Upload**
 
-- Drag and drop MP3/WAV/OGG/FLAC/MP4 onto the window, or the Upload button.
+- Drag and drop MP3/WAV/OGG/FLAC onto the window adds the user's own sounds; right-click → Share with everyone opens the trim view.
 - Trim view: waveform, start/end handles, preview. Over 15 s must be trimmed before upload.
 - On upload: trim, measure loudness, encode to Opus, hash, upload, insert row. Errors are shown in plain words (too long, duplicate, too big).
 

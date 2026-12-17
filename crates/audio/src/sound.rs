@@ -14,10 +14,6 @@ use symphonia::core::meta::MetadataOptions;
 
 use crate::Error;
 
-/// Decoding stops past this length, so a small file of compressed silence from the shared
-/// library can't decode into gigabytes. Library sounds are 15 s at most.
-pub const MAX_DECODE_SECS: u64 = 20;
-
 /// Symphonia's codecs plus Opus, which Discord's soundboard downloads use.
 static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
     let mut codecs = CodecRegistry::new();
@@ -26,8 +22,10 @@ static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
     codecs
 });
 
-/// Decodes an audio file into mono f32 at `rate` Hz, ready for the mixer.
-pub fn decode(bytes: Vec<u8>, rate: u32) -> Result<Arc<[f32]>, Error> {
+/// Decodes an audio file into mono f32 at `rate` Hz, ready for the mixer. Stops with
+/// [`Error::TooLong`] past `max_secs`, so a tiny file of compressed silence can't decode into
+/// gigabytes.
+pub fn decode(bytes: Vec<u8>, rate: u32, max_secs: u64) -> Result<Arc<[f32]>, Error> {
     let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut format = symphonia::default::get_probe().probe(
         &Hint::new(),
@@ -65,8 +63,8 @@ pub fn decode(bytes: Vec<u8>, rate: u32) -> Result<Arc<[f32]>, Error> {
                 .map(|f| f.iter().sum::<f32>() / channels as f32),
         );
         // The rate comes from the file too, so it is capped as well.
-        if mono.len() as u64 > u64::from(src_rate.min(192_000)) * MAX_DECODE_SECS {
-            return Err(Error::TooLong);
+        if mono.len() as u64 > u64::from(src_rate.min(192_000)) * max_secs {
+            return Err(Error::TooLong(max_secs));
         }
     }
     if mono.is_empty() {
@@ -102,9 +100,9 @@ mod tests {
     #[test]
     fn decodes_and_resamples_the_test_sound() {
         // Fixture: 0.8 s, 44.1 kHz, mono.
-        let same = decode(TEST_WAV.to_vec(), 44_100).expect("decode");
+        let same = decode(TEST_WAV.to_vec(), 44_100, 20).expect("decode");
         assert_eq!(same.len(), 35_280);
-        let up = decode(TEST_WAV.to_vec(), 48_000).expect("resample");
+        let up = decode(TEST_WAV.to_vec(), 48_000, 20).expect("resample");
         assert!((up.len() as i64 - 38_400).abs() <= 2, "{}", up.len());
         let peak = up.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.3 && peak <= 1.0, "peak {peak}");
@@ -124,14 +122,14 @@ mod tests {
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&(n * 2).to_le_bytes());
         wav.resize(wav.len() + n as usize * 2, 0);
-        assert!(matches!(decode(wav, 48_000), Err(Error::TooLong)));
+        assert!(matches!(decode(wav, 48_000, 20), Err(Error::TooLong(20))));
     }
 
     #[test]
     fn decodes_opus_in_ogg() {
         // Same chime encoded with libopus, like Discord's soundboard downloads.
         let opus = include_bytes!("../../../fixtures/test-sound-opus.ogg");
-        let data = decode(opus.to_vec(), 48_000).expect("decode opus");
+        let data = decode(opus.to_vec(), 48_000, 20).expect("decode opus");
         assert!(
             (data.len() as i64 - 38_400).abs() <= 1_000,
             "{}",
@@ -141,6 +139,6 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        assert!(decode(vec![0; 64], 48_000).is_err());
+        assert!(decode(vec![0; 64], 48_000, 20).is_err());
     }
 }

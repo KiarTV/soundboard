@@ -20,6 +20,7 @@ import { HotkeyDialog } from "./HotkeyDialog";
 import { Menu } from "./Menu";
 import { Pad } from "./Pad";
 import { SettingsDrawer } from "./SettingsDrawer";
+import { TrimDialog } from "./TrimDialog";
 import { useAccount } from "./account";
 import { remote, supabase, type LibraryRow } from "./supabase";
 
@@ -49,6 +50,7 @@ export function App() {
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [hotkeyEdit, setHotkeyEdit] = useState<HotkeyEdit | null>(null);
+  const [trimming, setTrimming] = useState<Sound | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
@@ -187,8 +189,12 @@ export function App() {
       setFileErrors([[sound.name, `Could not rename: ${error.message}`]]);
   }
 
-  async function share(sound: Sound) {
-    if (!account) return;
+  async function share(
+    sound: Sound,
+    startMs: number,
+    endMs: number,
+  ): Promise<string | null> {
+    if (!account) return "Sign in first.";
     setSharing((n) => n + 1);
     try {
       setSnap(
@@ -196,12 +202,16 @@ export function App() {
           remote(account.session),
           account.session.user.id,
           sound.key,
+          startMs,
+          endMs,
         ),
       );
+      return null;
     } catch (e) {
-      setFileErrors([[sound.name, String(e)]]);
+      return String(e);
+    } finally {
+      setSharing((n) => n - 1);
     }
-    setSharing((n) => n - 1);
   }
 
   async function saveHotkey(
@@ -242,7 +252,7 @@ export function App() {
               ? [
                   {
                     label: "Share with everyone",
-                    onSelect: () => share(sound),
+                    onSelect: () => setTrimming(sound),
                   },
                 ]
               : []),
@@ -444,6 +454,13 @@ export function App() {
           onSnap={onSnap}
           onEditHotkey={(target, label) => setHotkeyEdit({ target, label })}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {trimming && (
+        <TrimDialog
+          sound={trimming}
+          onShare={(startMs, endMs) => share(trimming, startMs, endMs)}
+          onClose={() => setTrimming(null)}
         />
       )}
       {hotkeyEdit && (

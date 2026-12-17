@@ -10,7 +10,8 @@ use crate::settings;
 
 const BUCKET: &str = "sounds";
 const MAX_BYTES: usize = 2_000_000;
-const MAX_MS: u64 = 15_000;
+/// Longest sound the library takes (ADR 0004).
+pub const MAX_MS: u64 = 15_000;
 
 /// Where and as whom to reach Supabase: project URL, publishable key, user's access token.
 #[derive(Deserialize, Clone)]
@@ -130,44 +131,25 @@ pub fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Checks a file against the library's limits. Returns its extension and length in ms.
-pub fn check_file(file: &Path, bytes: &[u8]) -> Result<(String, u64), String> {
-    let ext = audio_ext(file).ok_or("Only MP3, WAV, OGG and FLAC files can be uploaded.")?;
+/// Uploads an Ogg Opus sound into the user's folder and adds it to the `sounds` table.
+/// Returns the new row's id.
+pub async fn upload(
+    remote: &Remote,
+    user_id: &str,
+    name: &str,
+    bytes: Vec<u8>,
+    duration_ms: u64,
+    gain_db: f32,
+) -> Result<String, String> {
     if bytes.len() > MAX_BYTES {
-        return Err("The file is larger than 2 MB.".into());
+        return Err("The sound is larger than 2 MB, even as Opus.".into());
     }
-    let rate = 48_000;
-    let samples =
-        audio::decode(bytes.to_vec(), rate).map_err(|e| format!("Could not read it: {e}"))?;
-    let ms = samples.len() as u64 * 1000 / u64::from(rate);
-    if ms == 0 {
-        return Err("The file has no audio.".into());
+    if duration_ms == 0 || duration_ms > MAX_MS {
+        return Err("Shared sounds can be 15 s at most.".into());
     }
-    // shortcut: no trimming yet, long files are refused; the trim view comes in Phase 4.
-    if ms > MAX_MS {
-        return Err(format!(
-            "It is {:.1} s long; sounds can be 15 s at most.",
-            ms as f64 / 1000.0
-        ));
-    }
-    Ok((ext, ms))
-}
-
-/// Uploads one file into the user's folder and adds it to the `sounds` table. Returns the new
-/// row's id.
-pub async fn upload(remote: &Remote, user_id: &str, file: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
-    let (ext, duration_ms) = check_file(file, &bytes)?;
     let file_hash = hash(&bytes);
-    let storage_path = format!("{user_id}/{file_hash}.{ext}");
-    let name: String = file
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Sound")
-        .trim()
-        .chars()
-        .take(40)
-        .collect();
+    let storage_path = format!("{user_id}/{file_hash}.ogg");
+    let name: String = name.trim().chars().take(40).collect();
     let client = reqwest::Client::new();
 
     let res = remote
@@ -176,10 +158,7 @@ pub async fn upload(remote: &Remote, user_id: &str, file: &Path) -> Result<Strin
             reqwest::Method::POST,
             &format!("/storage/v1/object/{BUCKET}/{storage_path}"),
         )
-        .header(
-            "content-type",
-            content_type(&ext).unwrap_or("application/octet-stream"),
-        )
+        .header("content-type", "audio/ogg")
         .body(bytes.clone())
         .send()
         .await
@@ -200,6 +179,7 @@ pub async fn upload(remote: &Remote, user_id: &str, file: &Path) -> Result<Strin
         "file_hash": file_hash,
         "duration_ms": duration_ms,
         "size_bytes": bytes.len(),
+        "gain_db": gain_db,
     });
     let res = remote
         .request(&client, reqwest::Method::POST, "/rest/v1/sounds?select=id")
@@ -244,18 +224,10 @@ pub async fn upload(remote: &Remote, user_id: &str, file: &Path) -> Result<Strin
 mod tests {
     use super::*;
 
-    const WAV: &[u8] = include_bytes!("../../fixtures/test-sound.wav");
-
     #[test]
-    fn checks_type_and_length() {
-        assert_eq!(
-            check_file(Path::new("a/Chime.WAV"), WAV),
-            Ok(("wav".into(), 800))
-        );
-        assert!(check_file(Path::new("a.txt"), WAV).is_err());
+    fn recognizes_audio_files() {
         assert_eq!(audio_ext(Path::new("x/Horn.Mp3")), Some("mp3".into()));
         assert_eq!(audio_ext(Path::new("x/notes.txt")), None);
-        assert!(check_file(Path::new("a.wav"), b"garbage").is_err());
         assert_eq!(hash(b"abc").len(), 64);
     }
 }

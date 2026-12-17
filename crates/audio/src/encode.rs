@@ -1,0 +1,115 @@
+//! Preparing sounds: loudness normalization (ADR 0004) and Ogg Opus encoding for uploads.
+
+use ogg::writing::{PacketWriteEndInfo, PacketWriter};
+use opus::{Application, Bitrate, Channels, Encoder};
+
+use crate::Error;
+
+/// Loudness every sound is brought to.
+pub const TARGET_LUFS: f64 = -16.0;
+/// Most a quiet sound is raised, so near-silence isn't blown up into noise.
+const MAX_BOOST_DB: f64 = 20.0;
+/// Sample rate Opus encodes at; give [`encode_ogg_opus`] samples at this rate.
+pub const OPUS_RATE: u32 = 48_000;
+/// 20 ms frames.
+const FRAME: usize = 960;
+
+/// Gain in dB that brings mono `samples` to [`TARGET_LUFS`]. 0 when there is nothing to
+/// measure (silence, or shorter than the 400 ms EBU R128 needs).
+pub fn loudness_gain_db(samples: &[f32], rate: u32) -> f32 {
+    let Ok(mut meter) = ebur128::EbuR128::new(1, rate, ebur128::Mode::I) else {
+        return 0.0;
+    };
+    match meter
+        .add_frames_f32(samples)
+        .and_then(|()| meter.loudness_global())
+    {
+        Ok(lufs) if lufs.is_finite() => (TARGET_LUFS - lufs).clamp(-40.0, MAX_BOOST_DB) as f32,
+        _ => 0.0,
+    }
+}
+
+/// Scales `samples` by `db`.
+pub fn apply_gain(samples: &mut [f32], db: f32) {
+    let g = 10f32.powf(db / 20.0);
+    samples.iter_mut().for_each(|s| *s *= g);
+}
+
+/// Encodes mono samples at [`OPUS_RATE`] as an Ogg Opus file (RFC 7845).
+pub fn encode_ogg_opus(samples: &[f32]) -> Result<Vec<u8>, Error> {
+    let opus = |e: opus::Error| Error::Encode(e.to_string());
+    let mut enc = Encoder::new(OPUS_RATE, Channels::Mono, Application::Audio).map_err(opus)?;
+    enc.set_bitrate(Bitrate::Bits(64_000)).map_err(opus)?;
+    let pre_skip = enc.get_lookahead().map_err(opus)?;
+    let pre_skip = u16::try_from(pre_skip).map_err(|_| Error::Encode("bad lookahead".into()))?;
+    const SERIAL: u32 = 1;
+    let mut w = PacketWriter::new(Vec::new());
+
+    let mut head = b"OpusHead".to_vec();
+    head.extend([1, 1]); // version, channel count
+    head.extend(pre_skip.to_le_bytes());
+    head.extend(OPUS_RATE.to_le_bytes());
+    head.extend([0, 0, 0]); // output gain, channel mapping family
+    w.write_packet(head, SERIAL, PacketWriteEndInfo::EndPage, 0)?;
+    let vendor = b"soundboard";
+    let mut tags = b"OpusTags".to_vec();
+    tags.extend((vendor.len() as u32).to_le_bytes());
+    tags.extend(vendor);
+    tags.extend(0u32.to_le_bytes()); // no comments
+    w.write_packet(tags, SERIAL, PacketWriteEndInfo::EndPage, 0)?;
+
+    // Padding past the end pushes the encoder's lookahead out; the last granule position
+    // tells decoders where the real end is.
+    let end = usize::from(pre_skip) + samples.len();
+    let mut padded = samples.to_vec();
+    padded.resize(end.div_ceil(FRAME).max(1) * FRAME, 0.0);
+    let frames = padded.len() / FRAME;
+    let mut packet = [0u8; 4000];
+    for (i, frame) in padded.chunks_exact(FRAME).enumerate() {
+        let len = enc.encode_float(frame, &mut packet).map_err(opus)?;
+        let last = i + 1 == frames;
+        let (info, granule) = if last {
+            (PacketWriteEndInfo::EndStream, end)
+        } else {
+            (PacketWriteEndInfo::NormalPacket, (i + 1) * FRAME)
+        };
+        w.write_packet(packet[..len].to_vec(), SERIAL, info, granule as u64)?;
+    }
+    Ok(w.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(amplitude: f32, secs: f32) -> Vec<f32> {
+        let n = (OPUS_RATE as f32 * secs) as usize;
+        (0..n)
+            .map(|i| {
+                amplitude * (i as f32 * 1000.0 * std::f32::consts::TAU / OPUS_RATE as f32).sin()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gain_reaches_the_target() {
+        // A 1 kHz sine at amplitude 0.1 in one channel measures about -23 LUFS.
+        let gain = loudness_gain_db(&sine(0.1, 3.0), OPUS_RATE);
+        assert!((gain - 7.0).abs() < 0.5, "gain {gain}");
+        assert_eq!(loudness_gain_db(&vec![0.0; 48_000], OPUS_RATE), 0.0);
+        assert_eq!(loudness_gain_db(&sine(0.1, 0.1), OPUS_RATE), 0.0);
+    }
+
+    #[test]
+    fn opus_round_trips_through_our_decoder() {
+        let input = sine(0.3, 2.0);
+        let ogg = encode_ogg_opus(&input).expect("encode");
+        assert!(ogg.starts_with(b"OggS"));
+        assert!(ogg.len() < 30_000, "{} bytes for 2 s", ogg.len());
+        let out = crate::decode(ogg, OPUS_RATE, 20).expect("decode");
+        let diff = out.len() as i64 - input.len() as i64;
+        assert!(diff.abs() <= FRAME as i64, "length off by {diff}");
+        let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!((0.2..0.4).contains(&peak), "peak {peak}");
+    }
+}

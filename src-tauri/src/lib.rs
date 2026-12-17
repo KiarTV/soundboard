@@ -17,6 +17,12 @@ use settings::{DeviceRef, Settings};
 
 /// Rate used to decode sounds while no engine runs (they are decoded again on start).
 const FALLBACK_RATE: u32 = 48_000;
+/// Decode limits: library files are 15 s at most, so anything longer is a bad file; the
+/// user's own files may be long, to trim before sharing.
+const LIBRARY_MAX_SECS: u64 = 20;
+const LOCAL_MAX_SECS: u64 = 300;
+/// Bars in the trim view's waveform.
+const WAVEFORM_BARS: usize = 400;
 
 struct Sound {
     /// Engine voice id; stays the same while the sound is in the library.
@@ -44,6 +50,8 @@ struct Board {
     // The previous library. Its sounds may still be stopping on the audio thread, which must
     // never be the one to free them.
     retired: Vec<Sound>,
+    /// Trimmed previews; each is kept until the audio thread holds no copy of it.
+    previews: Vec<Arc<[f32]>>,
     failed: Vec<(String, String)>,
     hotkey_errors: Vec<String>,
     loading: bool,
@@ -135,6 +143,7 @@ impl Board {
             decoded_rate: 0,
             next_id: 0,
             retired: Vec::new(),
+            previews: Vec::new(),
             failed: Vec::new(),
             hotkey_errors: Vec::new(),
             loading: true,
@@ -301,6 +310,14 @@ fn items(library: &[LibrarySound]) -> Vec<Item> {
     items
 }
 
+/// Brings a freshly decoded sound to the common loudness (ADR 0004).
+fn normalize(mut data: Arc<[f32]>, rate: u32) -> Arc<[f32]> {
+    if let Some(samples) = Arc::get_mut(&mut data) {
+        audio::apply_gain(samples, audio::loudness_gain_db(samples, rate));
+    }
+    data
+}
+
 /// Decodes the library cache and the user's own folder at the engine's rate, reusing sounds
 /// already decoded at that rate. Decoding runs without the lock.
 fn reload_sounds(app: &AppHandle, mut failed: Vec<(String, String)>) {
@@ -330,9 +347,15 @@ fn reload_sounds(app: &AppHandle, mut failed: Vec<(String, String)>) {
         if !item.path.exists() {
             continue; // download failed; already in `failed`
         }
+        let max_secs = if item.local {
+            LOCAL_MAX_SECS
+        } else {
+            LIBRARY_MAX_SECS
+        };
         match std::fs::read(&item.path)
             .map_err(audio::Error::from)
-            .and_then(|b| audio::decode(b, rate))
+            .and_then(|b| audio::decode(b, rate, max_secs))
+            .map(|d| normalize(d, rate))
         {
             Ok(data) => decoded.push((item, None, data)),
             Err(e) => failed.push((item.name.clone(), e.to_string())),
@@ -684,17 +707,103 @@ async fn delete_local_sound(app: AppHandle, key: String) -> Result<Snapshot, Str
     Ok(app.state::<Shared>().lock().snapshot())
 }
 
-/// Uploads one of the user's own sounds to the shared library and removes the local copy;
-/// its hotkey and favorite move to the library sound.
+/// Samples of `start_ms..end_ms` in a sound of `len` samples at `rate`; at most the library's
+/// 15 s.
+fn clip_range(
+    len: usize,
+    rate: u32,
+    start_ms: u64,
+    end_ms: u64,
+) -> Result<std::ops::Range<usize>, String> {
+    if end_ms.saturating_sub(start_ms) > library::MAX_MS {
+        return Err("The part to share can be 15 s at most.".into());
+    }
+    let at = |ms: u64| usize::try_from(ms * u64::from(rate) / 1000).map_or(len, |s| s.min(len));
+    let range = at(start_ms)..at(end_ms);
+    if range.is_empty() {
+        return Err("Pick a part of the sound.".into());
+    }
+    Ok(range)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Waveform {
+    duration_ms: u64,
+    /// Peak of each bar, 0..=1.
+    peaks: Vec<f32>,
+}
+
+/// The shape of a loaded sound, for the trim view.
+#[tauri::command]
+fn sound_waveform(shared: State<Shared>, key: String) -> Result<Waveform, String> {
+    let b = shared.lock();
+    let s = b
+        .sounds
+        .iter()
+        .find(|s| s.key == key)
+        .ok_or("The sound is gone.")?;
+    let bar = s.data.len().div_ceil(WAVEFORM_BARS).max(1);
+    let peaks = s
+        .data
+        .chunks(bar)
+        .map(|c| c.iter().fold(0.0f32, |m, x| m.max(x.abs())).min(1.0))
+        .collect();
+    Ok(Waveform {
+        duration_ms: s.duration_ms,
+        peaks,
+    })
+}
+
+/// Plays `start_ms..end_ms` of a sound on the headset only.
+#[tauri::command]
+fn preview_range(
+    shared: State<Shared>,
+    key: String,
+    start_ms: u64,
+    end_ms: u64,
+) -> Result<(), String> {
+    let mut guard = shared.lock();
+    let b = &mut *guard;
+    let s = b
+        .sounds
+        .iter()
+        .find(|s| s.key == key)
+        .ok_or("The sound is gone.")?;
+    let clip: Arc<[f32]> =
+        s.data[clip_range(s.data.len(), b.decoded_rate, start_ms, end_ms)?].into();
+    // Only ours left means the audio thread is done with it, so dropping it here is safe.
+    b.previews.retain(|c| Arc::strong_count(c) > 1);
+    if let Some(e) = b.engine.as_mut() {
+        e.preview(s.id, &clip);
+    }
+    b.previews.push(clip);
+    Ok(())
+}
+
+/// Shares `start_ms..end_ms` of one of the user's own sounds: measures its loudness, encodes it
+/// as Opus and uploads it, then removes the local copy. Hotkey and favorite move with it.
 #[tauri::command]
 async fn share_sound(
     app: AppHandle,
     remote: Remote,
     user_id: String,
     key: String,
+    start_ms: u64,
+    end_ms: u64,
 ) -> Result<Snapshot, String> {
     let file = local_file(&app, &key)?;
-    let id = library::upload(&remote, &user_id, &file).await?;
+    let name = file
+        .file_stem()
+        .map_or("Sound".into(), |n| n.to_string_lossy().into_owned());
+    let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
+    let rate = audio::OPUS_RATE;
+    let samples = audio::decode(bytes, rate, LOCAL_MAX_SECS).map_err(|e| e.to_string())?;
+    let clip = &samples[clip_range(samples.len(), rate, start_ms, end_ms)?];
+    let gain_db = audio::loudness_gain_db(clip, rate);
+    let ogg = audio::encode_ogg_opus(clip).map_err(|e| e.to_string())?;
+    let duration_ms = clip.len() as u64 * 1000 / u64::from(rate);
+    let id = library::upload(&remote, &user_id, &name, ogg, duration_ms, gain_db).await?;
     std::fs::remove_file(&file).map_err(|e| e.to_string())?;
     move_key(&app, &key, &id);
     // The library sound itself arrives with the next sync (realtime).
@@ -798,6 +907,8 @@ pub fn run() {
             add_sounds,
             delete_local_sound,
             rename_local_sound,
+            sound_waveform,
+            preview_range,
             share_sound
         ])
         .run(tauri::generate_context!())
@@ -806,7 +917,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::local_file_name;
+    use super::{clip_range, local_file_name};
+
+    #[test]
+    fn clip_ranges_stay_inside_the_sound_and_the_limit() {
+        // 20 s at 1 kHz.
+        assert_eq!(clip_range(20_000, 1000, 2_000, 9_000), Ok(2_000..9_000));
+        assert_eq!(clip_range(20_000, 1000, 15_000, 30_000), Ok(15_000..20_000));
+        assert!(clip_range(20_000, 1000, 0, 15_001).is_err());
+        assert!(clip_range(20_000, 1000, 5_000, 5_000).is_err());
+        assert!(clip_range(20_000, 1000, 30_000, 40_000).is_err());
+    }
 
     #[test]
     fn local_names_must_be_file_names() {

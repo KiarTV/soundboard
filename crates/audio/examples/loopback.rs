@@ -80,6 +80,7 @@ fn main() {
     let sound: Arc<[f32]> = audio::decode(
         include_bytes!("../../../fixtures/test-sound.wav").to_vec(),
         engine.rate(),
+        20,
     )
     .expect("decode test sound");
 

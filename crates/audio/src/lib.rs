@@ -2,11 +2,13 @@
 //! No Tauri dependency. Audio callbacks never allocate, lock or log.
 
 mod devices;
+mod encode;
 mod engine;
 mod mixer;
 mod sound;
 
 pub use devices::{DeviceInfo, list_devices};
+pub use encode::{OPUS_RATE, TARGET_LUFS, apply_gain, encode_ogg_opus, loudness_gain_db};
 pub use engine::{Engine, EngineConfig, MAX_VOLUME, Volume};
 pub use mixer::PlayMode;
 pub use sound::decode;
@@ -25,8 +27,10 @@ pub enum Error {
     Resample(String),
     #[error("{0}")]
     Io(#[from] std::io::Error),
-    #[error("the sound is longer than {} s", sound::MAX_DECODE_SECS)]
-    TooLong,
+    #[error("the sound is longer than {0} s")]
+    TooLong(u64),
+    #[error("could not encode sound: {0}")]
+    Encode(String),
     #[error("audio thread stopped unexpectedly")]
     ThreadGone,
 }

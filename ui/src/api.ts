@@ -82,8 +82,17 @@ export const api = {
     invoke<Snapshot>("delete_local_sound", { key }),
   renameLocalSound: (key: string, name: string) =>
     invoke<Snapshot>("rename_local_sound", { key, name }),
-  shareSound: (remote: Remote, userId: string, key: string) =>
-    invoke<Snapshot>("share_sound", { remote, userId, key }),
+  soundWaveform: (key: string) =>
+    invoke<{ durationMs: number; peaks: number[] }>("sound_waveform", { key }),
+  previewRange: (key: string, startMs: number, endMs: number) =>
+    invoke("preview_range", { key, startMs, endMs }),
+  shareSound: (
+    remote: Remote,
+    userId: string,
+    key: string,
+    startMs: number,
+    endMs: number,
+  ) => invoke<Snapshot>("share_sound", { remote, userId, key, startMs, endMs }),
 };
 
 export function hotkeyOf(settings: Settings, target: Target): string | null {

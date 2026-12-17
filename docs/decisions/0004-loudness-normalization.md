@@ -13,4 +13,7 @@ mix bus stops stacked sounds from clipping.
 
 ## Consequences
 - The original file is never re-encoded for loudness; only the stored gain changes.
+- Update 2026-12-17: the app measures every sound when it loads it (library and the user's
+  own files alike) and applies the gain then; `gain_db` is still stored on upload for reference.
+  Raising a quiet sound is capped at +20 dB, so near-silence isn't blown up into noise.
 - Longer clips must be trimmed in the upload view (Phase 4).
