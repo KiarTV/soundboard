@@ -455,10 +455,9 @@ fn on_hotkey(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
 fn spawn_status_loop(app: AppHandle) {
     std::thread::spawn(move || {
         let mut was_playing = false;
-        let mut was_loud = false;
         loop {
             std::thread::sleep(Duration::from_millis(33));
-            let (latencies, playing, peaks) = {
+            let (latencies, playing, levels) = {
                 let shared = app.state::<Shared>();
                 let mut guard = shared.lock();
                 let b = &mut *guard;
@@ -481,7 +480,7 @@ fn spawn_status_loop(app: AppHandle) {
                         })
                     })
                     .collect();
-                (latencies, playing, e.take_peaks())
+                (latencies, playing, e.take_levels())
             };
             for ms in latencies {
                 tracing::info!("latency {ms:.1} ms: trigger to first sample at the cable output");
@@ -491,11 +490,8 @@ fn spawn_status_loop(app: AppHandle) {
                 let _ = app.emit("playing", &playing);
             }
             was_playing = !playing.is_empty();
-            let loud = peaks.iter().any(|&p| p > 0.0);
-            if loud || was_loud {
-                let _ = app.emit("levels", peaks);
-            }
-            was_loud = loud;
+            // Every tick, silence too: the meters decay and drop their peak hold on these.
+            let _ = app.emit("levels", levels);
         }
     });
 }

@@ -1,11 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
@@ -18,6 +11,7 @@ import {
 } from "./api";
 import { HotkeyDialog } from "./HotkeyDialog";
 import { Menu } from "./Menu";
+import { Meters } from "./Meters";
 import { Pad } from "./Pad";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { TrimDialog } from "./TrimDialog";
@@ -45,7 +39,6 @@ export function App() {
     account === undefined ? undefined : (account?.session.user.id ?? null);
   const [playing, setPlaying] = useState<Record<string, number>>({});
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
-  const [levels, setLevels] = useState<[number, number]>([0, 0]);
   const [query, setQuery] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -63,7 +56,6 @@ export function App() {
         ),
       ),
       listen<number>("latency", (e) => setLatencyMs(e.payload)),
-      listen<[number, number]>("levels", (e) => setLevels(e.payload)),
     ];
     return () => {
       stops.forEach((stop) => stop.then((f) => f()));
@@ -442,10 +434,7 @@ export function App() {
         )}
       </main>
 
-      <footer className="meters">
-        <Meter label="Sounds" peak={levels[0]} />
-        <Meter label="Voice" peak={levels[1]} />
-      </footer>
+      <Meters />
 
       {menu && (
         <Menu
@@ -480,39 +469,6 @@ export function App() {
           onClose={() => setHotkeyEdit(null)}
         />
       )}
-    </div>
-  );
-}
-
-const FLOOR_DB = -48;
-const CEIL_DB = 12;
-
-/** One level going into the call, before the limiter. Red: the limiter squashes it. */
-function Meter({ label, peak }: { label: string; peak: number }) {
-  const db = peak > 0 ? 20 * Math.log10(peak) : -Infinity;
-  const shown = Math.max(FLOOR_DB, Math.min(CEIL_DB, db));
-  const fill = ((shown - FLOOR_DB) / (CEIL_DB - FLOOR_DB)) * 100;
-  const zero = (-FLOOR_DB / (CEIL_DB - FLOOR_DB)) * 100;
-  const text = db < FLOOR_DB ? "–" : `${Math.round(db)} dB`;
-  const style = { "--fill": `${fill}%`, "--zero": `${zero}%` } as CSSProperties;
-  return (
-    <div
-      className="meter"
-      role="meter"
-      aria-label={`${label} in the call`}
-      aria-valuemin={FLOOR_DB}
-      aria-valuemax={CEIL_DB}
-      aria-valuenow={Math.round(shown)}
-      aria-valuetext={db < FLOOR_DB ? "silent" : text}
-      data-level={db >= 0 ? "over" : db >= -6 ? "hot" : undefined}
-      style={style}
-    >
-      <span className="meter-label">{label}</span>
-      <span className="meter-bar">
-        <span className="meter-fill" />
-        <span className="meter-zero" />
-      </span>
-      <span className="meter-value">{text}</span>
     </div>
   );
 }

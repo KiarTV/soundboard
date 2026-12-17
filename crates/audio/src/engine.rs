@@ -66,7 +66,7 @@ pub struct Engine {
     volumes: Arc<Volumes>,
     latency: HeapCons<Duration>,
     voices: Arc<[AtomicU64; MAX_VOICES]>,
-    peaks: Peaks,
+    meters: Meters,
     stop: Option<mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -83,8 +83,8 @@ impl Engine {
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let voices: Arc<[AtomicU64; MAX_VOICES]> =
             Arc::new(std::array::from_fn(|_| AtomicU64::new(NO_VOICE)));
-        let peaks: Peaks = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
-        let (vols, published, levels) = (volumes.clone(), voices.clone(), peaks.clone());
+        let meters = Meters::default();
+        let (vols, published, levels) = (volumes.clone(), voices.clone(), meters.clone());
         let thread = std::thread::Builder::new()
             .name("audio-streams".into())
             .spawn(move || {
@@ -92,7 +92,7 @@ impl Engine {
                     mic,
                     latency: latency_tx,
                     voices: published,
-                    peaks: levels,
+                    meters: levels,
                 };
                 match open_streams(&cfg, vols, cable_rx, monitor_rx, cable_only) {
                     Ok((rate, streams)) => {
@@ -113,7 +113,7 @@ impl Engine {
             volumes,
             latency: latency_rx,
             voices,
-            peaks,
+            meters,
             stop: Some(stop_tx),
             thread: Some(thread),
         })
@@ -178,12 +178,11 @@ impl Engine {
         self.latency.try_pop()
     }
 
-    /// Highest levels going into the cable since the last call, as `[sounds, voice]`, each with
-    /// its volume applied and before the limiter (1.0 = full scale; above it the limiter squashes).
-    pub fn take_peaks(&self) -> [f32; 2] {
-        self.peaks
-            .each_ref()
-            .map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
+    /// Levels going into the cable since the last call, as `[sounds, voice]` of `[peak, rms]`,
+    /// each with its volume applied and before the limiter (1.0 = full scale; above it the
+    /// limiter squashes).
+    pub fn take_levels(&self) -> [[f32; 2]; 2] {
+        self.meters.each_ref().map(Meter::take)
     }
 }
 
@@ -245,24 +244,58 @@ fn open_streams(
     Ok((rate, [mic, cable, monitor]))
 }
 
-/// Peak levels `[sounds, voice]` as f32 bits; non-negative floats order like their bits, so
-/// `fetch_max` works.
-type Peaks = Arc<[AtomicU32; 2]>;
+/// What one meter collected since it was last read. Floats are stored as bits; non-negative
+/// floats order like their bits, so `fetch_max` works for the peak.
+#[derive(Default)]
+struct Meter {
+    peak: AtomicU32,
+    squares: AtomicU32,
+    samples: AtomicU32,
+}
 
-fn store_peak(slot: &AtomicU32, samples: &[f32]) {
-    let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-    if peak.is_finite() {
-        slot.fetch_max(peak.to_bits(), Ordering::Relaxed);
+/// Meters `[sounds, voice]`.
+type Meters = Arc<[Meter; 2]>;
+
+impl Meter {
+    /// Lock-free and allocation-free: called from the audio callback.
+    fn measure(&self, samples: &[f32]) {
+        let (peak, squares) = samples
+            .iter()
+            .fold((0.0f32, 0.0f32), |(p, q), s| (p.max(s.abs()), q + s * s));
+        if peak.is_finite() && squares.is_finite() {
+            self.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
+            let _ = self
+                .squares
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
+                    Some((f32::from_bits(b) + squares).to_bits())
+                });
+            self.samples
+                .fetch_add(samples.len() as u32, Ordering::Relaxed);
+        }
+    }
+
+    /// `[peak, rms]` since the last call. A callback running between the swaps can shift a
+    /// few samples into the next reading; a meter does not notice.
+    fn take(&self) -> [f32; 2] {
+        let peak = f32::from_bits(self.peak.swap(0, Ordering::Relaxed));
+        let squares = f32::from_bits(self.squares.swap(0, Ordering::Relaxed));
+        let n = self.samples.swap(0, Ordering::Relaxed);
+        let rms = if n == 0 {
+            0.0
+        } else {
+            (squares / n as f32).sqrt()
+        };
+        [peak, rms]
     }
 }
 
 /// What only the cable output does: mix in the mic, log latency, publish what is playing and
-/// the peak levels.
+/// the levels.
 struct CableOnly {
     mic: MicReader,
     latency: HeapProd<Duration>,
     voices: Arc<[AtomicU64; MAX_VOICES]>,
-    peaks: Peaks,
+    meters: Meters,
 }
 
 /// An output's command queue with the volumes it reads and which one scales its sounds.
@@ -318,12 +351,12 @@ fn build_output(
             buf.fill(0.0);
             mixer.mix_into(buf, sound_gain);
             if let Some(c) = cable.as_mut() {
-                store_peak(&c.peaks[0], buf);
+                c.meters[0].measure(buf);
                 let mic = &mut mic[..buf.len()];
                 mic.fill(0.0);
                 c.mic.read(mic);
                 mic.iter_mut().for_each(|m| *m *= mic_gain);
-                store_peak(&c.peaks[1], mic);
+                c.meters[1].measure(mic);
                 buf.iter_mut().zip(mic.iter()).for_each(|(s, m)| *s += m);
             }
             for (frame, s) in out.chunks_exact_mut(ch).zip(buf.iter()) {
@@ -344,4 +377,23 @@ fn build_output(
         move |e| tracing::warn!("output stream {sound_vol:?}: {e}"),
         None,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meter_reports_peak_and_rms_then_resets() {
+        let m = Meter::default();
+        let sine: Vec<f32> = (0..4800)
+            .map(|i| 0.5 * (i as f32 * std::f32::consts::TAU / 48.0).sin())
+            .collect();
+        m.measure(&sine[..2400]);
+        m.measure(&sine[2400..]);
+        let [peak, rms] = m.take();
+        assert!((peak - 0.5).abs() < 1e-3, "peak {peak}");
+        assert!((rms - 0.5 / 2f32.sqrt()).abs() < 1e-3, "rms {rms}");
+        assert_eq!(m.take(), [0.0, 0.0]);
+    }
 }

@@ -687,67 +687,104 @@ kbd {
   border-radius: 12px;
 }
 
-/* Levels going into the call; the tick marks 0 dB, where the limiter starts squashing. */
+/* Levels going into the call, drawn like the OBS mixer (Yami colors): dim zones, bright up to
+   the peak, a dark tick at the RMS and a peak-hold tick. Red (-9 to 0 dB) gets loud; past 0 the
+   limiter squashes. */
 .meters {
+  --zones-dim: linear-gradient(
+    to right,
+    rgb(66 116 12) 0 66.667%,
+    rgb(152 143 15) 66.667% 85%,
+    rgb(128 32 4) 85%
+  );
+  --zones-lit: linear-gradient(
+    to right,
+    rgb(132 216 43) 0 66.667%,
+    rgb(228 215 23) 66.667% 85%,
+    rgb(215 65 22) 85%
+  );
   position: sticky;
   bottom: 0;
   z-index: 2;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 20px;
+  display: grid;
+  grid-template-columns: 7ch 1fr;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 3px;
+  padding: 10px 20px 6px;
   background: var(--casing);
   border-top: 1px solid var(--edge);
 }
 
-.meter {
-  display: grid;
-  grid-template-columns: 7ch 1fr 6ch;
-  align-items: center;
-  gap: 12px;
+.meter-label {
   font-size: 12px;
   color: var(--muted);
-}
-
-.meter-value {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 
 .meter-bar {
   position: relative;
   height: 6px;
-  border-radius: 3px;
-  background: var(--inset);
-  overflow: hidden;
+  background: var(--zones-dim);
 }
 
 .meter-fill {
   position: absolute;
-  inset: 0 auto 0 0;
-  width: var(--fill);
-  background: var(--ok);
-  transition: width 60ms linear;
+  inset: 0;
+  background: var(--zones-lit);
+  clip-path: inset(0 calc(100% - var(--peak)) 0 0);
 }
 
-.meter[data-level="hot"] .meter-fill {
-  background: #e8c35a;
-}
-
-.meter[data-level="over"] .meter-fill {
-  background: var(--alert);
-}
-
-.meter[data-level="over"] .meter-value {
-  color: var(--alert);
-}
-
-.meter-zero {
+.meter-mark {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: var(--zero);
-  width: 2px;
+  width: 3px;
+  translate: -3px;
+}
+
+.meter-mag {
+  background: rgb(49 54 59);
+}
+
+.meter-mark[data-zone="nominal"] {
+  background: rgb(132 216 43);
+}
+
+.meter-mark[data-zone="warning"] {
+  background: rgb(228 215 23);
+}
+
+.meter-mark[data-zone="error"] {
+  background: rgb(215 65 22);
+}
+
+/* 1 dB minor ticks, labelled 5 dB major ticks. */
+.meter-scale {
+  position: relative;
+  height: 16px;
+  font-size: 9px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  background: repeating-linear-gradient(
+      to right,
+      rgb(122 121 122) 0 1px,
+      transparent 1px calc(100% / 60)
+    )
+    top / 100% 2px no-repeat;
+}
+
+.meter-scale span {
+  position: absolute;
+  top: 5px;
+  translate: -50%;
+}
+
+.meter-scale span::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  width: 1px;
+  height: 4px;
   background: var(--text);
-  opacity: 0.6;
 }
