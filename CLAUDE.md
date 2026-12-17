@@ -14,8 +14,10 @@ Supabase. Full scope, phases and decisions: **PLAN.md**.
 - Test small things yourself (app starts, window opens, a device shows up) and keep going;
   keep it a quick smoke test, not detailed UI automation (Kiar, 2026-12-17);
   hand over to Kiar only what needs him: hearing audio, a Discord call, a friend's PC.
-- Push every commit to `origin main` right away (Kiar, 2026-12-17). No PRs, releases or
-  force pushes unless Kiar asks.
+- Ship every change right away (Kiar, 2026-12-17): commit, push to `origin main`, and when
+  the app changed, bump the beta (`0.1.0-beta.N` in tauri.conf.json, package.json,
+  src-tauri/Cargo.toml), `pnpm tauri build`, tag `v0.1.0-beta.N`, push the tag and
+  `gh release create --prerelease` with the NSIS installer. No force pushes or PRs.
 
 ## Architecture rules
 - `crates/audio` has no Tauri dependency. `src-tauri` is thin: commands, events, tray.
