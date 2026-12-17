@@ -334,6 +334,15 @@ export function App() {
       {snap.audioError && !snap.loading && (
         <div className="notice" role="alert">
           <span>{snap.audioError}</span>
+          {!snap.activeDevices.cable && (
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => api.openVbCable()}
+            >
+              Get VB-Cable
+            </button>
+          )}
           <button
             type="button"
             className="btn small"

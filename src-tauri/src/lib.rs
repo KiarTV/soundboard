@@ -213,7 +213,8 @@ impl Board {
         let (Some(mic), Some(cable), Some(monitor)) = (mic, cable, monitor) else {
             self.audio_error = Some(
                 "Choose a microphone, the virtual cable and your headset in Settings. \
-                 If there is no \"CABLE Input\", VB-Cable is not installed."
+                 If there is no \"CABLE Input\", install VB-Cable, restart the PC and open \
+                 the app again."
                     .into(),
             );
             return;
@@ -707,6 +708,16 @@ async fn delete_local_sound(app: AppHandle, key: String) -> Result<Snapshot, Str
     Ok(app.state::<Shared>().lock().snapshot())
 }
 
+/// Opens VB-Cable's download page in the browser (the virtual mic, ADR 0002).
+#[tauri::command]
+fn open_vb_cable() -> Result<(), String> {
+    std::process::Command::new("explorer")
+        .arg("https://vb-audio.com/Cable/")
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 /// Samples of `start_ms..end_ms` in a sound of `len` samples at `rate`; at most the library's
 /// 15 s.
 fn clip_range(
@@ -909,6 +920,7 @@ pub fn run() {
             rename_local_sound,
             sound_waveform,
             preview_range,
+            open_vb_cable,
             share_sound
         ])
         .run(tauri::generate_context!())

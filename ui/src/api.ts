@@ -82,6 +82,7 @@ export const api = {
     invoke<Snapshot>("delete_local_sound", { key }),
   renameLocalSound: (key: string, name: string) =>
     invoke<Snapshot>("rename_local_sound", { key, name }),
+  openVbCable: () => invoke("open_vb_cable"),
   soundWaveform: (key: string) =>
     invoke<{ durationMs: number; peaks: number[] }>("sound_waveform", { key }),
   previewRange: (key: string, startMs: number, endMs: number) =>
