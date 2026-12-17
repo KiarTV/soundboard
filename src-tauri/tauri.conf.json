@@ -20,12 +20,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://coiypemjteveidhwjssl.supabase.co wss://coiypemjteveidhwjssl.supabase.co; img-src 'self' data: https://cdn.discordapp.com"
-    }
-  },
-  "plugins": {
-    "deep-link": {
-      "desktop": { "schemes": ["soundboard"] }
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://coiypemjteveidhwjssl.supabase.co wss://coiypemjteveidhwjssl.supabase.co; img-src 'self' data:"
     }
   },
   "bundle": {

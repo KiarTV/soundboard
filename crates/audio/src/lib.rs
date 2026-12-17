@@ -9,7 +9,7 @@ mod sound;
 pub use devices::{DeviceInfo, list_devices};
 pub use engine::{Engine, EngineConfig, MAX_VOLUME, Volume};
 pub use mixer::PlayMode;
-pub use sound::{LoadedFolder, LoadedSound, decode, load_folder};
+pub use sound::decode;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -25,6 +25,8 @@ pub enum Error {
     Resample(String),
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    #[error("the sound is longer than {} s", sound::MAX_DECODE_SECS)]
+    TooLong,
     #[error("audio thread stopped unexpectedly")]
     ThreadGone,
 }

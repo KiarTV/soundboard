@@ -50,7 +50,7 @@ The mic and hotkeys feed the Rust mixer directly; the UI only sends commands. Su
 | UI | React + TypeScript, own visual design, decided in Phase 2 |
 | Audio I/O | `cpal` (WASAPI), `ringbuf`, `rubato` |
 | Decode / analyze / encode | `symphonia`, `ebur128`, Opus encoder (`opus` crate or bundled `ffmpeg` sidecar, decide in Phase 4) |
-| Backend | Supabase: Auth (Discord), Postgres, Storage, Realtime |
+| Backend | Supabase: Auth (email code), Postgres, Storage, Realtime |
 | Virtual mic | VB-Cable, bundled installer |
 | Releases | GitHub Releases, `pnpm release <version>` |
 
@@ -93,16 +93,16 @@ Supabase holds accounts, the shared sound list and the audio files in the app’
 
 **Auth**
 
-- Discord OAuth only (everyone is on Discord). Desktop flow: PKCE through a `soundboard://auth` deep link (`tauri-plugin-deep-link`).
-- New logins land as `approved = false`. Kiar approves friends in the admin view; unapproved users see a waiting screen and can’t read anything.
+- No account needed: signed out, the app is a local board of the user's own files (ADR 0005).
+- Accounts are an email address with a code by mail (`signInWithOtp` + `verifyOtp`), no password.
+- Any signed-in user reads the library. Sharing (upload) needs `approved = true`, which Kiar sets in the admin view.
 
 **Schema**
 
 ```sql
 create table profiles (
   id uuid primary key references auth.users on delete cascade,
-  discord_name text not null,
-  avatar_url text,
+  email text not null,
   role text not null default 'member' check (role in ('admin','member')),
   approved boolean not null default false,
   created_at timestamptz not null default now()
@@ -134,9 +134,9 @@ $$;
 
 | Table / bucket | Read | Insert | Update | Delete |
 | --- | --- | --- | --- | --- |
-| `profiles` | members | trigger on signup only | own `discord_name`/`avatar_url`; admin sets `approved`, `role` | admin |
-| `sounds` | members | members, `uploader = auth.uid()` | uploader renames/retags own; admin any | uploader own; admin any |
-| Storage bucket `sounds` (private) | members | members, path starts with `<auth.uid()>/` | none | owner of the path; admin any |
+| `profiles` | own row; admin all | trigger on signup only | admin sets `approved`, `role` | admin |
+| `sounds` | signed-in users | approved, `uploader = auth.uid()` | uploader renames/retags own; admin any | uploader own; admin any |
+| Storage bucket `sounds` (private) | signed-in users | approved, path starts with `<auth.uid()>/` | none | owner of the path; admin any |
 
 - Kiar’s profile gets `role = 'admin'` by hand once in SQL.
 - Realtime publication on `sounds`, so uploads, renames and deletes show up on every board live.
@@ -168,7 +168,7 @@ One window with a grid of sound buttons, plus a tray icon; its look is designed 
 
 **Setup wizard (first run, and from settings)**
 
-1. Sign in with Discord.
+1. Optional: sign in with email for the shared sounds.
 2. Check for the virtual cable; install the bundled driver if missing (one admin prompt; a reboot may be needed).
 3. Pick the real mic and the headset.
 4. Test: say something and press a test sound; level meters for mic and output.
@@ -213,7 +213,7 @@ Seven phases, each ending in something Kiar can test; Claude Code finishes and v
 **Phase 3: Supabase**
 
 - [ ] Migration with the schema, RLS, bucket, realtime (Supabase MCP)
-- [ ] Discord login with deep link, approval gate, admin view
+- [ ] Email code login, local board without account, sharing approval, admin view
 - [ ] Board reads from Supabase, downloads into the local cache, live updates
 
 * Done when: a friend’s account, once approved, sees the same board; a delete by Kiar disappears on both PCs.
@@ -268,7 +268,7 @@ If the repo stays private, set `Public repo: no` so `docs/memory/` and `docs/ses
 
 1. `0001-tauri-rust-audio` - Tauri v2 + Rust audio core instead of Web Audio, for latency.
 2. `0002-virtual-cable-driver` - bundle VB-Cable; no own driver, no APO, no injection.
-3. `0003-supabase-shared-library` - one shared library, everyone uploads, Discord login with admin approval.
+3. `0003-supabase-shared-library` - one shared library, everyone uploads, admin approval (login replaced by 0005).
 4. `0004-loudness-normalization` - -16 LUFS gain stored per sound, 15 s / 2 MB caps.
 
 **Starting `memory/now.md`**

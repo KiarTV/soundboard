@@ -23,7 +23,13 @@ export type Settings = {
   favorites: string[];
 };
 
-export type Sound = { key: string; name: string; durationMs: number };
+export type Sound = {
+  key: string;
+  name: string;
+  /** One of the user's own files, not from the shared library. */
+  local: boolean;
+  durationMs: number;
+};
 
 export type Snapshot = {
   settings: Settings;
@@ -67,12 +73,15 @@ export const api = {
     invoke("suspend_hotkeys", { suspended }),
   setHotkey: (target: Target, combo: string | null) =>
     invoke<Snapshot>("set_hotkey", { target, combo }),
-  syncLibrary: (remote: Remote, sounds: LibrarySound[]) =>
+  /** Signed out: no remote and no sounds, which leaves only the user's own. */
+  syncLibrary: (remote: Remote | null, sounds: LibrarySound[]) =>
     invoke<Snapshot>("sync_library", { remote, sounds }),
-  uploadSounds: (remote: Remote, userId: string, paths: string[]) =>
-    invoke<[string, string][]>("upload_sounds", { remote, userId, paths }),
-  openLogin: (url: string, projectUrl: string) =>
-    invoke("open_login", { url, projectUrl }),
+  addSounds: (paths: string[]) =>
+    invoke<[string, string][]>("add_sounds", { paths }),
+  deleteLocalSound: (key: string) =>
+    invoke<Snapshot>("delete_local_sound", { key }),
+  shareSound: (remote: Remote, userId: string, key: string) =>
+    invoke<Snapshot>("share_sound", { remote, userId, key }),
 };
 
 export function hotkeyOf(settings: Settings, target: Target): string | null {

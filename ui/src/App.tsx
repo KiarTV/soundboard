@@ -13,25 +13,28 @@ import { HotkeyDialog } from "./HotkeyDialog";
 import { Menu } from "./Menu";
 import { Pad } from "./Pad";
 import { SettingsDrawer } from "./SettingsDrawer";
-import type { Account } from "./Gate";
+import { useAccount } from "./account";
 import { remote, supabase, type LibraryRow } from "./supabase";
 
 type MenuState = { sound: Sound; x: number; y: number };
 type HotkeyEdit = { target: Target; label: string };
 
-export function App({ account }: { account: Account }) {
+export function App() {
+  const account = useAccount();
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [rows, setRows] = useState<LibraryRow[] | null>(null);
   const [libraryError, setLibraryError] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(0);
-  const [uploadErrors, setUploadErrors] = useState<[string, string][]>([]);
+  const [sharing, setSharing] = useState(0);
+  const [fileErrors, setFileErrors] = useState<[string, string][]>([]);
   const [dragging, setDragging] = useState(false);
   // Latest session without re-running effects on every token refresh.
-  const sessionRef = useRef(account.session);
+  const sessionRef = useRef(account?.session);
   useEffect(() => {
-    sessionRef.current = account.session;
+    sessionRef.current = account?.session;
   });
-  const userId = account.profile.id;
+  // undefined while the stored session is read, null when signed out.
+  const userId =
+    account === undefined ? undefined : (account?.session.user.id ?? null);
   const [playing, setPlaying] = useState<Record<string, number>>({});
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [query, setQuery] = useState("");
@@ -59,9 +62,16 @@ export function App({ account }: { account: Account }) {
   const onSnap = useCallback((s: Snapshot) => setSnap(s), []);
 
   // The library: load it, hand it to Rust (which downloads what is missing), and again on
-  // every insert, rename or delete anyone makes.
+  // every insert, rename or delete anyone makes. Signed out, only the user's own sounds show.
   useEffect(() => {
+    if (userId === undefined) return;
     let alive = true;
+    if (userId === null) {
+      api.syncLibrary(null, []).then((next) => alive && setSnap(next));
+      return () => {
+        alive = false;
+      };
+    }
     async function sync() {
       const { data, error } = await supabase
         .from("sounds")
@@ -76,7 +86,9 @@ export function App({ account }: { account: Account }) {
         name: r.name,
         storagePath: r.storage_path,
       }));
-      const next = await api.syncLibrary(remote(sessionRef.current), sounds);
+      const session = sessionRef.current;
+      if (!session) return;
+      const next = await api.syncLibrary(remote(session), sounds);
       if (alive) setSnap(next);
     }
     sync();
@@ -92,9 +104,9 @@ export function App({ account }: { account: Account }) {
       alive = false;
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [userId]);
 
-  // Files dropped on the window are uploaded by Rust; the new rows arrive through realtime.
+  // Files dropped on the window become the user's own sounds; sharing them is a separate step.
   useEffect(() => {
     const stop = getCurrentWebview().onDragDropEvent(async (e) => {
       if (e.payload.type === "enter" || e.payload.type === "over")
@@ -102,21 +114,13 @@ export function App({ account }: { account: Account }) {
       else if (e.payload.type === "leave") setDragging(false);
       else if (e.payload.type === "drop") {
         setDragging(false);
-        const paths = e.payload.paths;
-        setUploading((n) => n + paths.length);
-        const failed = await api.uploadSounds(
-          remote(sessionRef.current),
-          userId,
-          paths,
-        );
-        setUploading((n) => n - paths.length);
-        setUploadErrors(failed);
+        setFileErrors(await api.addSounds(e.payload.paths));
       }
     });
     return () => {
       stop.then((f) => f());
     };
-  }, [userId]);
+  }, []);
 
   const visible = useMemo(() => {
     if (!snap) return [];
@@ -130,7 +134,8 @@ export function App({ account }: { account: Account }) {
 
   if (!snap) return <div className="app" />;
   const { settings } = snap;
-  const isAdmin = account.profile.role === "admin";
+  const profile = account?.profile;
+  const isAdmin = profile?.role === "admin";
 
   async function deleteSound(sound: Sound) {
     const row = rows?.find((r) => r.id === sound.key);
@@ -138,6 +143,32 @@ export function App({ account }: { account: Account }) {
     const { error } = await supabase.from("sounds").delete().eq("id", row.id);
     if (error) return setLibraryError(`Could not delete: ${error.message}`);
     await supabase.storage.from("sounds").remove([row.storage_path]);
+  }
+
+  async function deleteLocal(sound: Sound) {
+    if (!window.confirm(`Delete “${sound.name}” from this PC?`)) return;
+    try {
+      setSnap(await api.deleteLocalSound(sound.key));
+    } catch (e) {
+      setFileErrors([[sound.name, String(e)]]);
+    }
+  }
+
+  async function share(sound: Sound) {
+    if (!account) return;
+    setSharing((n) => n + 1);
+    try {
+      setSnap(
+        await api.shareSound(
+          remote(account.session),
+          account.session.user.id,
+          sound.key,
+        ),
+      );
+    } catch (e) {
+      setFileErrors([[sound.name, String(e)]]);
+    }
+    setSharing((n) => n - 1);
   }
 
   async function saveHotkey(
@@ -172,14 +203,34 @@ export function App({ account }: { account: Account }) {
       ...(combo
         ? [{ label: "Remove hotkey", onSelect: () => saveHotkey(target, null) }]
         : []),
-      ...(isAdmin || rows?.find((r) => r.id === sound.key)?.uploader === userId
-        ? [{ label: "Delete from library", onSelect: () => deleteSound(sound) }]
-        : []),
+      ...(sound.local
+        ? [
+            ...(profile?.approved
+              ? [
+                  {
+                    label: "Share with everyone",
+                    onSelect: () => share(sound),
+                  },
+                ]
+              : []),
+            {
+              label: "Delete from this PC",
+              onSelect: () => deleteLocal(sound),
+            },
+          ]
+        : isAdmin || rows?.find((r) => r.id === sound.key)?.uploader === userId
+          ? [
+              {
+                label: "Delete from library",
+                onSelect: () => deleteSound(sound),
+              },
+            ]
+          : []),
     ];
   }
 
   const empty = snap.sounds.length === 0;
-  const syncing = rows === null || snap.loading;
+  const syncing = (userId !== null && rows === null) || snap.loading;
 
   return (
     <div className="app" data-dragging={dragging || undefined}>
@@ -252,17 +303,17 @@ export function App({ account }: { account: Account }) {
           <span>{libraryError}</span>
         </div>
       )}
-      {uploading > 0 && (
+      {sharing > 0 && (
         <div className="notice quiet" role="status">
           <span>
-            Uploading {uploading} {uploading === 1 ? "sound" : "sounds"}…
+            Sharing {sharing} {sharing === 1 ? "sound" : "sounds"}…
           </span>
         </div>
       )}
-      {uploadErrors.length > 0 && (
+      {fileErrors.length > 0 && (
         <div className="notice" role="alert">
           <span>
-            {uploadErrors.map(([file, reason]) => (
+            {fileErrors.map(([file, reason]) => (
               <span key={file} className="line">
                 {file}: {reason}
               </span>
@@ -271,7 +322,7 @@ export function App({ account }: { account: Account }) {
           <button
             type="button"
             className="btn small"
-            onClick={() => setUploadErrors([])}
+            onClick={() => setFileErrors([])}
           >
             Dismiss
           </button>
@@ -304,13 +355,14 @@ export function App({ account }: { account: Account }) {
 
       <main className="board">
         {syncing && empty ? (
-          <p className="empty-text">Loading the library…</p>
+          <p className="empty-text">Loading sounds…</p>
         ) : empty ? (
           <div className="empty">
             <h1>No sounds yet</h1>
             <p>
-              Drop MP3, WAV, OGG or FLAC files onto this window to add them for
-              everyone. Up to 15 seconds and 2 MB each.
+              Drop MP3, WAV, OGG or FLAC files onto this window to add them.
+              {!account &&
+                " Sign in with your email in Settings to get the shared sounds too."}
             </p>
           </div>
         ) : visible.length === 0 ? (
@@ -347,7 +399,7 @@ export function App({ account }: { account: Account }) {
       {settingsOpen && (
         <SettingsDrawer
           snap={snap}
-          account={account}
+          account={account ?? null}
           latencyMs={latencyMs ?? snap.lastLatencyMs}
           onSnap={onSnap}
           onEditHotkey={(target, label) => setHotkeyEdit({ target, label })}

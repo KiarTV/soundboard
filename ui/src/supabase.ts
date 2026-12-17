@@ -5,17 +5,13 @@ import { createClient, type Session } from "@supabase/supabase-js";
 export const SUPABASE_URL = "https://coiypemjteveidhwjssl.supabase.co";
 // Publishable key: safe in the client, every table is behind RLS.
 const SUPABASE_KEY = "sb_publishable_oNAo12cp_8u6-MVeq3WfEA_YGAL6JBa";
-export const REDIRECT_URL = "soundboard://auth";
-
-export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth: { flowType: "pkce", detectSessionInUrl: false },
-});
+export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 export type Profile = {
   id: string;
-  discord_name: string;
-  avatar_url: string | null;
+  email: string;
   role: "admin" | "member";
+  /** May upload to the shared library. */
   approved: boolean;
 };
 

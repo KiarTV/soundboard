@@ -115,6 +115,14 @@ fn content_type(ext: &str) -> Option<&'static str> {
     })
 }
 
+/// The lowercase extension of a file the app can play, if it is one.
+pub fn audio_ext(file: &Path) -> Option<String> {
+    file.extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_lowercase)
+        .filter(|e| content_type(e).is_some())
+}
+
 pub fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -124,12 +132,7 @@ pub fn hash(bytes: &[u8]) -> String {
 
 /// Checks a file against the library's limits. Returns its extension and length in ms.
 pub fn check_file(file: &Path, bytes: &[u8]) -> Result<(String, u64), String> {
-    let ext = file
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_lowercase)
-        .filter(|e| content_type(e).is_some())
-        .ok_or("Only MP3, WAV, OGG and FLAC files can be uploaded.")?;
+    let ext = audio_ext(file).ok_or("Only MP3, WAV, OGG and FLAC files can be uploaded.")?;
     if bytes.len() > MAX_BYTES {
         return Err("The file is larger than 2 MB.".into());
     }
@@ -150,8 +153,9 @@ pub fn check_file(file: &Path, bytes: &[u8]) -> Result<(String, u64), String> {
     Ok((ext, ms))
 }
 
-/// Uploads one file into the user's folder and adds it to the `sounds` table.
-pub async fn upload(remote: &Remote, user_id: &str, file: &Path) -> Result<(), String> {
+/// Uploads one file into the user's folder and adds it to the `sounds` table. Returns the new
+/// row's id.
+pub async fn upload(remote: &Remote, user_id: &str, file: &Path) -> Result<String, String> {
     let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
     let (ext, duration_ms) = check_file(file, &bytes)?;
     let file_hash = hash(&bytes);
@@ -198,14 +202,26 @@ pub async fn upload(remote: &Remote, user_id: &str, file: &Path) -> Result<(), S
         "size_bytes": bytes.len(),
     });
     let res = remote
-        .request(&client, reqwest::Method::POST, "/rest/v1/sounds")
-        .header("prefer", "return=minimal")
+        .request(&client, reqwest::Method::POST, "/rest/v1/sounds?select=id")
+        .header("prefer", "return=representation")
         .json(&row)
         .send()
         .await
         .map_err(|e| format!("Saving failed: {e}"))?;
     if res.status().is_success() {
-        return Ok(());
+        #[derive(Deserialize)]
+        struct Row {
+            id: String,
+        }
+        let rows: Vec<Row> = res
+            .json()
+            .await
+            .map_err(|e| format!("Saving failed: {e}"))?;
+        return rows
+            .into_iter()
+            .next()
+            .map(|r| r.id)
+            .ok_or_else(|| "Saving failed: no row came back.".into());
     }
     let status = res.status();
     let body = res.text().await.unwrap_or_default();
@@ -237,6 +253,8 @@ mod tests {
             Ok(("wav".into(), 800))
         );
         assert!(check_file(Path::new("a.txt"), WAV).is_err());
+        assert_eq!(audio_ext(Path::new("x/Horn.Mp3")), Some("mp3".into()));
+        assert_eq!(audio_ext(Path::new("x/notes.txt")), None);
         assert!(check_file(Path::new("a.wav"), b"garbage").is_err());
         assert_eq!(hash(b"abc").len(), 64);
     }

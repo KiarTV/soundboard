@@ -1,6 +1,6 @@
 # 0003: One shared library on Supabase, Discord login, admin approval
 
-Date: 2026-12-16 · Status: accepted
+Date: 2026-12-16 · Status: accepted; login and approval replaced by 0005
 
 ## Context
 Kiar and his friends want one board everyone can upload to, for €0 a month.

@@ -34,8 +34,8 @@ pub enum Volume {
     Monitor = 2,
 }
 
-/// Highest gain a volume slider can set (500%).
-pub const MAX_VOLUME: f32 = 5.0;
+/// Highest gain a volume slider can set (5000%).
+pub const MAX_VOLUME: f32 = 50.0;
 /// Sounds play twice as loud as the file at 100%; the limiter catches the peaks.
 const SOUND_BOOST: f32 = 2.0;
 

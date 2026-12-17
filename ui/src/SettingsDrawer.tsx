@@ -7,7 +7,7 @@ import {
   type VolumeKey,
 } from "./api";
 import { AccountSection } from "./AccountSection";
-import type { Account } from "./Gate";
+import type { Account } from "./account";
 import { Keycaps } from "./Pad";
 
 const VOLUMES: [VolumeKey, string][] = [
@@ -24,7 +24,7 @@ const MODES: [PlayMode, string][] = [
 
 type Props = {
   snap: Snapshot;
-  account: Account;
+  account: Account | null;
   latencyMs: number | null;
   onSnap: (s: Snapshot) => void;
   onEditHotkey: (target: Target, label: string) => void;
@@ -166,7 +166,7 @@ export function SettingsDrawer({
               <input
                 type="range"
                 min={0}
-                max={500}
+                max={5000}
                 step={5}
                 value={Math.round(volumes[which] * 100)}
                 onChange={(e) => changeVolume(which, Number(e.target.value))}

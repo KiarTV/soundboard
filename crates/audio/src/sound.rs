@@ -1,5 +1,4 @@
 use std::io::Cursor;
-use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
@@ -15,6 +14,10 @@ use symphonia::core::meta::MetadataOptions;
 
 use crate::Error;
 
+/// Decoding stops past this length, so a small file of compressed silence from the shared
+/// library can't decode into gigabytes. Library sounds are 15 s at most.
+pub const MAX_DECODE_SECS: u64 = 20;
+
 /// Symphonia's codecs plus Opus, which Discord's soundboard downloads use.
 static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
     let mut codecs = CodecRegistry::new();
@@ -22,61 +25,6 @@ static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
     codecs.register_audio_decoder_at_tier::<symphonia_opus::OpusDecoder>(Tier::Fallback);
     codecs
 });
-
-/// A decoded sound from the local sounds folder.
-pub struct LoadedSound {
-    /// File name; stable key for hotkeys and favorites.
-    pub key: String,
-    /// File name without the extension, shown on the board.
-    pub name: String,
-    /// Mono samples at the engine rate.
-    pub data: Arc<[f32]>,
-}
-
-/// Result of [`load_folder`].
-pub struct LoadedFolder {
-    pub sounds: Vec<LoadedSound>,
-    /// `(file name, reason)` for files that could not be decoded.
-    pub failed: Vec<(String, String)>,
-}
-
-const EXTENSIONS: [&str; 4] = ["mp3", "wav", "ogg", "flac"];
-
-/// Decodes every MP3/WAV/OGG/FLAC file directly in `dir`, sorted by name. Files that fail to
-/// decode are listed in [`LoadedFolder::failed`] instead of stopping the rest.
-pub fn load_folder(dir: &Path, rate: u32) -> Result<LoadedFolder, Error> {
-    let mut paths: Vec<_> = std::fs::read_dir(dir)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-        })
-        .collect();
-    paths.sort();
-    let (mut sounds, mut failed) = (Vec::new(), Vec::new());
-    for path in paths {
-        let key = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        match std::fs::read(&path)
-            .map_err(Error::from)
-            .and_then(|b| decode(b, rate))
-        {
-            Ok(data) => sounds.push(LoadedSound {
-                name: path
-                    .file_stem()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                key,
-                data,
-            }),
-            Err(e) => failed.push((key, e.to_string())),
-        }
-    }
-    Ok(LoadedFolder { sounds, failed })
-}
 
 /// Decodes an audio file into mono f32 at `rate` Hz, ready for the mixer.
 pub fn decode(bytes: Vec<u8>, rate: u32) -> Result<Arc<[f32]>, Error> {
@@ -116,6 +64,10 @@ pub fn decode(bytes: Vec<u8>, rate: u32) -> Result<Arc<[f32]>, Error> {
                 .chunks_exact(channels)
                 .map(|f| f.iter().sum::<f32>() / channels as f32),
         );
+        // The rate comes from the file too, so it is capped as well.
+        if mono.len() as u64 > u64::from(src_rate.min(192_000)) * MAX_DECODE_SECS {
+            return Err(Error::TooLong);
+        }
     }
     if mono.is_empty() {
         return Err(Error::Unsupported("file contains no audio".into()));
@@ -159,6 +111,23 @@ mod tests {
     }
 
     #[test]
+    fn stops_decoding_long_sounds() {
+        // 25 s of silence: 44.1 kHz mono 16-bit WAV.
+        let n = 44_100 * 25;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + n * 2u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        for v in [16u32, 1 | (1 << 16), 44_100, 88_200, 2 | (16 << 16)] {
+            wav.extend_from_slice(&v.to_le_bytes());
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(n * 2).to_le_bytes());
+        wav.resize(wav.len() + n as usize * 2, 0);
+        assert!(matches!(decode(wav, 48_000), Err(Error::TooLong)));
+    }
+
+    #[test]
     fn decodes_opus_in_ogg() {
         // Same chime encoded with libopus, like Discord's soundboard downloads.
         let opus = include_bytes!("../../../fixtures/test-sound-opus.ogg");
@@ -168,24 +137,6 @@ mod tests {
             "{}",
             data.len()
         );
-    }
-
-    #[test]
-    fn loads_a_folder_and_reports_bad_files() {
-        let dir = std::env::temp_dir().join(format!("soundboard-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        std::fs::write(dir.join("b chime.WAV"), TEST_WAV).expect("write");
-        std::fs::write(dir.join("a broken.mp3"), [0u8; 64]).expect("write");
-        std::fs::write(dir.join("notes.txt"), "not audio").expect("write");
-        let LoadedFolder { sounds, failed } = load_folder(&dir, 44_100).expect("load");
-        std::fs::remove_dir_all(&dir).expect("cleanup");
-        assert_eq!(sounds.len(), 1);
-        assert_eq!(
-            (sounds[0].key.as_str(), sounds[0].name.as_str()),
-            ("b chime.WAV", "b chime")
-        );
-        assert_eq!(failed.len(), 1);
-        assert_eq!(failed[0].0, "a broken.mp3");
     }
 
     #[test]

@@ -46,6 +46,11 @@ pub struct Settings {
     pub favorites: BTreeSet<String>,
 }
 
+/// The user's own sounds, usable without an account.
+pub fn sounds_dir() -> PathBuf {
+    app_dir().join("sounds")
+}
+
 pub fn app_dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)

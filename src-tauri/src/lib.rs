@@ -2,13 +2,13 @@ mod hotkeys;
 mod library;
 mod settings;
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use audio::{DeviceInfo, Engine, EngineConfig, PlayMode, Volume};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_global_shortcut::{Shortcut, ShortcutEvent, ShortcutState};
 
 use hotkeys::{Registered, Target};
@@ -23,6 +23,8 @@ struct Sound {
     id: u32,
     key: String,
     name: String,
+    /// A file in the user's own sounds folder, not from the shared library.
+    local: bool,
     duration_ms: u64,
     data: Arc<[f32]>,
 }
@@ -33,7 +35,7 @@ struct Board {
     active: ActiveDevices,
     engine: Option<Engine>,
     audio_error: Option<String>,
-    /// The library list the UI sent last; files are in the cache.
+    /// The library list the UI sent last (empty when signed out); files are in the cache.
     library: Vec<LibrarySound>,
     sounds: Vec<Sound>,
     /// Sample rate `sounds` were decoded at.
@@ -62,6 +64,7 @@ impl Shared {
 struct SoundView {
     key: String,
     name: String,
+    local: bool,
     duration_ms: u64,
 }
 
@@ -72,7 +75,7 @@ struct Snapshot {
     devices: Vec<DeviceInfo>,
     active_devices: ActiveDevices,
     sounds: Vec<SoundView>,
-    /// `(sound name, reason)` for library sounds that could not be downloaded or read.
+    /// `(sound name, reason)` for sounds that could not be downloaded or read.
     failed: Vec<(String, String)>,
     hotkey_errors: Vec<String>,
     audio_running: bool,
@@ -232,6 +235,7 @@ impl Board {
                 .map(|s| SoundView {
                     key: s.key.clone(),
                     name: s.name.clone(),
+                    local: s.local,
                     duration_ms: s.duration_ms,
                 })
                 .collect(),
@@ -258,8 +262,47 @@ impl Board {
     }
 }
 
-/// Decodes the library from the cache at the engine's rate, reusing sounds already decoded
-/// at that rate. Decoding runs without the lock.
+/// A sound file to load: from the library cache (keyed by row id) or the user's own folder
+/// (keyed by file name).
+struct Item {
+    key: String,
+    name: String,
+    path: PathBuf,
+    local: bool,
+}
+
+fn items(library: &[LibrarySound]) -> Vec<Item> {
+    let mut items: Vec<Item> = library
+        .iter()
+        .map(|s| Item {
+            key: s.id.clone(),
+            name: s.name.clone(),
+            path: library::cache_file(s),
+            local: false,
+        })
+        .collect();
+    let own = std::fs::read_dir(settings::sounds_dir())
+        .into_iter()
+        .flatten();
+    for path in own.flatten().map(|e| e.path()) {
+        if let (Some(_), Some(key), Some(name)) = (
+            library::audio_ext(&path),
+            path.file_name(),
+            path.file_stem(),
+        ) {
+            items.push(Item {
+                key: key.to_string_lossy().into_owned(),
+                name: name.to_string_lossy().into_owned(),
+                local: true,
+                path,
+            });
+        }
+    }
+    items
+}
+
+/// Decodes the library cache and the user's own folder at the engine's rate, reusing sounds
+/// already decoded at that rate. Decoding runs without the lock.
 fn reload_sounds(app: &AppHandle, mut failed: Vec<(String, String)>) {
     let shared = app.state::<Shared>();
     let (rate, library, mut kept) = {
@@ -277,17 +320,17 @@ fn reload_sounds(app: &AppHandle, mut failed: Vec<(String, String)>) {
         (rate, b.library.clone(), kept)
     };
     let mut decoded = Vec::new();
-    for item in &library {
-        if let Some(i) = kept.iter().position(|(key, ..)| *key == item.id) {
+    let items = items(&library);
+    for item in &items {
+        if let Some(i) = kept.iter().position(|(key, ..)| *key == item.key) {
             let (_, id, data) = kept.swap_remove(i);
             decoded.push((item, Some(id), data));
             continue;
         }
-        let file = library::cache_file(item);
-        if !file.exists() {
+        if !item.path.exists() {
             continue; // download failed; already in `failed`
         }
-        match std::fs::read(&file)
+        match std::fs::read(&item.path)
             .map_err(audio::Error::from)
             .and_then(|b| audio::decode(b, rate))
         {
@@ -311,8 +354,9 @@ fn reload_sounds(app: &AppHandle, mut failed: Vec<(String, String)>) {
                 b.next_id += 1;
                 b.next_id
             }),
-            key: item.id.clone(),
+            key: item.key.clone(),
             name: item.name.clone(),
+            local: item.local,
             duration_ms: data.len() as u64 * 1000 / u64::from(rate),
             data,
         })
@@ -567,60 +611,112 @@ async fn set_hotkey(
     checked.map(|()| shared.lock().snapshot())
 }
 
-/// Takes the library list from the UI, downloads what is missing and loads it.
+/// Takes the library list from the UI, downloads what is missing and loads it. Signed out,
+/// the UI sends no remote and an empty list, which leaves only the user's own sounds.
 #[tauri::command]
-async fn sync_library(app: AppHandle, remote: Remote, sounds: Vec<LibrarySound>) -> Snapshot {
-    let failed = library::fetch_missing(&remote, &sounds).await;
+async fn sync_library(
+    app: AppHandle,
+    remote: Option<Remote>,
+    sounds: Vec<LibrarySound>,
+) -> Snapshot {
+    let failed = match &remote {
+        Some(r) => library::fetch_missing(r, &sounds).await,
+        None => Vec::new(),
+    };
     app.state::<Shared>().lock().library = sounds;
     reload_sounds(&app, failed);
     app.state::<Shared>().lock().snapshot()
 }
 
-/// Uploads dropped files. Returns `(file name, reason)` for the ones that were refused.
+/// Copies dropped files into the user's own sounds folder; works without an account.
+/// Returns `(file name, reason)` for the files that were refused.
 #[tauri::command]
-async fn upload_sounds(
-    remote: Remote,
-    user_id: String,
-    paths: Vec<String>,
-) -> Vec<(String, String)> {
+async fn add_sounds(app: AppHandle, paths: Vec<String>) -> Vec<(String, String)> {
+    let dir = settings::sounds_dir();
     let mut failed = Vec::new();
     for path in paths {
-        let file = std::path::Path::new(&path);
-        if let Err(e) = library::upload(&remote, &user_id, file).await {
-            let name = file
-                .file_name()
-                .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
+        let file = Path::new(&path);
+        let name = file
+            .file_name()
+            .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
+        let target = dir.join(&name);
+        let result = if library::audio_ext(file).is_none() {
+            Err("Only MP3, WAV, OGG and FLAC files work.".to_string())
+        } else if target.exists() {
+            Err("A sound with this file name is already on the board.".into())
+        } else {
+            std::fs::create_dir_all(&dir)
+                .and_then(|()| std::fs::copy(file, &target))
+                .map(drop)
+                .map_err(|e| e.to_string())
+        };
+        if let Err(e) = result {
             failed.push((name, e));
         }
     }
+    reload_sounds(&app, Vec::new());
+    emit_snapshot(&app);
     failed
 }
 
-/// Opens the Discord login page in the browser. Only Supabase's authorize URL is allowed.
-#[tauri::command]
-fn open_login(url: String, project_url: String) -> Result<(), String> {
-    if !url.starts_with(&format!("{project_url}/auth/v1/authorize?")) {
-        return Err("Not a login URL.".into());
+/// The file behind one of the user's own sounds. The key must be a loaded local sound, so the
+/// UI can't name any other file.
+fn local_file(app: &AppHandle, key: &str) -> Result<PathBuf, String> {
+    let shared = app.state::<Shared>();
+    let known = shared.lock().sounds.iter().any(|s| s.local && s.key == key);
+    if !known {
+        return Err("This is not one of your own sounds.".into());
     }
-    std::process::Command::new("explorer")
-        .arg(&url)
-        .spawn()
-        .map(drop)
-        .map_err(|e| e.to_string())
+    Ok(settings::sounds_dir().join(key))
+}
+
+#[tauri::command]
+async fn delete_local_sound(app: AppHandle, key: String) -> Result<Snapshot, String> {
+    std::fs::remove_file(local_file(&app, &key)?).map_err(|e| e.to_string())?;
+    reload_sounds(&app, Vec::new());
+    Ok(app.state::<Shared>().lock().snapshot())
+}
+
+/// Uploads one of the user's own sounds to the shared library and removes the local copy;
+/// its hotkey and favorite move to the library sound.
+#[tauri::command]
+async fn share_sound(
+    app: AppHandle,
+    remote: Remote,
+    user_id: String,
+    key: String,
+) -> Result<Snapshot, String> {
+    let file = local_file(&app, &key)?;
+    let id = library::upload(&remote, &user_id, &file).await?;
+    std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+    {
+        let shared = app.state::<Shared>();
+        let mut b = shared.lock();
+        let s = &mut b.settings;
+        if let Some(combo) = s.hotkeys.remove(&key) {
+            s.hotkeys.insert(id.clone(), combo);
+        }
+        if s.favorites.remove(&key) {
+            s.favorites.insert(id);
+        }
+        b.save();
+    }
+    apply_hotkeys(&app);
+    // The library sound itself arrives with the next sync (realtime).
+    reload_sounds(&app, Vec::new());
+    Ok(app.state::<Shared>().lock().snapshot())
 }
 
 pub fn run() {
     tracing_subscriber::fmt().init();
     tauri::Builder::default()
-        // First, so a second launch (the browser opening soundboard://auth) hands its URL
-        // to this instance and exits.
+        // A second launch focuses the running window instead of fighting it for the devices.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
         }))
-        .plugin(tauri_plugin_deep_link::init())
         .manage(Shared(Mutex::new(Board::new(Settings::load()))))
         .manage(Registered::default())
         .manage(HotkeyGate::default())
@@ -629,15 +725,6 @@ pub fn run() {
                 .with_handler(on_hotkey)
                 .build();
             app.handle().plugin(shortcuts)?;
-            // Installed builds register soundboard:// in the installer; dev builds do it here.
-            #[cfg(debug_assertions)]
-            app.deep_link().register_all()?;
-            let links = app.handle().clone();
-            app.deep_link().on_open_url(move |event| {
-                for url in event.urls() {
-                    let _ = links.emit("auth-redirect", url.to_string());
-                }
-            });
             let handle = app.handle().clone();
             // Start audio, load sounds and register hotkeys off the main thread; the window
             // shows "loading" until the "snapshot" event arrives.
@@ -664,8 +751,9 @@ pub fn run() {
             suspend_hotkeys,
             set_hotkey,
             sync_library,
-            upload_sounds,
-            open_login
+            add_sounds,
+            delete_local_sound,
+            share_sound
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri app");
