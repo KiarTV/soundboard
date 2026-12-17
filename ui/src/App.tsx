@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
@@ -37,6 +44,7 @@ export function App() {
     account === undefined ? undefined : (account?.session.user.id ?? null);
   const [playing, setPlaying] = useState<Record<string, number>>({});
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
+  const [levels, setLevels] = useState<[number, number]>([0, 0]);
   const [query, setQuery] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -53,6 +61,7 @@ export function App() {
         ),
       ),
       listen<number>("latency", (e) => setLatencyMs(e.payload)),
+      listen<[number, number]>("levels", (e) => setLevels(e.payload)),
     ];
     return () => {
       stops.forEach((stop) => stop.then((f) => f()));
@@ -154,6 +163,30 @@ export function App() {
     }
   }
 
+  async function rename(sound: Sound) {
+    const name = window.prompt("New name", sound.name)?.trim();
+    if (!name || name === sound.name) return;
+    if (sound.local) {
+      try {
+        setSnap(await api.renameLocalSound(sound.key, name));
+      } catch (e) {
+        setFileErrors([[sound.name, String(e)]]);
+      }
+      return;
+    }
+    if (name.length > 40)
+      return setFileErrors([
+        [sound.name, "Names can be 40 characters at most."],
+      ]);
+    // The new name reaches every board through realtime.
+    const { error } = await supabase
+      .from("sounds")
+      .update({ name })
+      .eq("id", sound.key);
+    if (error)
+      setFileErrors([[sound.name, `Could not rename: ${error.message}`]]);
+  }
+
   async function share(sound: Sound) {
     if (!account) return;
     setSharing((n) => n + 1);
@@ -213,6 +246,7 @@ export function App() {
                   },
                 ]
               : []),
+            { label: "Rename…", onSelect: () => rename(sound) },
             {
               label: "Delete from this PC",
               onSelect: () => deleteLocal(sound),
@@ -220,6 +254,7 @@ export function App() {
           ]
         : isAdmin || rows?.find((r) => r.id === sound.key)?.uploader === userId
           ? [
+              { label: "Rename…", onSelect: () => rename(sound) },
               {
                 label: "Delete from library",
                 onSelect: () => deleteSound(sound),
@@ -388,6 +423,11 @@ export function App() {
         )}
       </main>
 
+      <footer className="meters">
+        <Meter label="Sounds" peak={levels[0]} />
+        <Meter label="Voice" peak={levels[1]} />
+      </footer>
+
       {menu && (
         <Menu
           x={menu.x}
@@ -414,6 +454,39 @@ export function App() {
           onClose={() => setHotkeyEdit(null)}
         />
       )}
+    </div>
+  );
+}
+
+const FLOOR_DB = -48;
+const CEIL_DB = 12;
+
+/** One level going into the call, before the limiter. Red: the limiter squashes it. */
+function Meter({ label, peak }: { label: string; peak: number }) {
+  const db = peak > 0 ? 20 * Math.log10(peak) : -Infinity;
+  const shown = Math.max(FLOOR_DB, Math.min(CEIL_DB, db));
+  const fill = ((shown - FLOOR_DB) / (CEIL_DB - FLOOR_DB)) * 100;
+  const zero = (-FLOOR_DB / (CEIL_DB - FLOOR_DB)) * 100;
+  const text = db < FLOOR_DB ? "–" : `${Math.round(db)} dB`;
+  const style = { "--fill": `${fill}%`, "--zero": `${zero}%` } as CSSProperties;
+  return (
+    <div
+      className="meter"
+      role="meter"
+      aria-label={`${label} in the call`}
+      aria-valuemin={FLOOR_DB}
+      aria-valuemax={CEIL_DB}
+      aria-valuenow={Math.round(shown)}
+      aria-valuetext={db < FLOOR_DB ? "silent" : text}
+      data-level={db >= 0 ? "over" : db >= -6 ? "hot" : undefined}
+      style={style}
+    >
+      <span className="meter-label">{label}</span>
+      <span className="meter-bar">
+        <span className="meter-fill" />
+        <span className="meter-zero" />
+      </span>
+      <span className="meter-value">{text}</span>
     </div>
   );
 }

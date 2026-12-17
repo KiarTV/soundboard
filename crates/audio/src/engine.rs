@@ -66,6 +66,7 @@ pub struct Engine {
     volumes: Arc<Volumes>,
     latency: HeapCons<Duration>,
     voices: Arc<[AtomicU64; MAX_VOICES]>,
+    peaks: Peaks,
     stop: Option<mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -82,11 +83,18 @@ impl Engine {
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let voices: Arc<[AtomicU64; MAX_VOICES]> =
             Arc::new(std::array::from_fn(|_| AtomicU64::new(NO_VOICE)));
-        let (vols, published) = (volumes.clone(), voices.clone());
+        let peaks: Peaks = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
+        let (vols, published, levels) = (volumes.clone(), voices.clone(), peaks.clone());
         let thread = std::thread::Builder::new()
             .name("audio-streams".into())
             .spawn(move || {
-                match open_streams(&cfg, vols, cable_rx, monitor_rx, latency_tx, published) {
+                let cable_only = |mic| CableOnly {
+                    mic,
+                    latency: latency_tx,
+                    voices: published,
+                    peaks: levels,
+                };
+                match open_streams(&cfg, vols, cable_rx, monitor_rx, cable_only) {
                     Ok((rate, streams)) => {
                         let _ = ready_tx.send(Ok(rate));
                         let _ = stop_rx.recv(); // returns when the engine is dropped
@@ -105,6 +113,7 @@ impl Engine {
             volumes,
             latency: latency_rx,
             voices,
+            peaks,
             stop: Some(stop_tx),
             thread: Some(thread),
         })
@@ -168,6 +177,14 @@ impl Engine {
     pub fn take_latency(&mut self) -> Option<Duration> {
         self.latency.try_pop()
     }
+
+    /// Highest levels going into the cable since the last call, as `[sounds, voice]`, each with
+    /// its volume applied and before the limiter (1.0 = full scale; above it the limiter squashes).
+    pub fn take_peaks(&self) -> [f32; 2] {
+        self.peaks
+            .each_ref()
+            .map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
+    }
 }
 
 impl Drop for Engine {
@@ -184,8 +201,7 @@ fn open_streams(
     vols: Arc<Volumes>,
     cable_cmds: HeapCons<Command>,
     monitor_cmds: HeapCons<Command>,
-    latency: HeapProd<Duration>,
-    voices: Arc<[AtomicU64; MAX_VOICES]>,
+    cable_only: impl FnOnce(MicReader) -> CableOnly,
 ) -> Result<(u32, [cpal::Stream; 3]), Error> {
     let mic_dev = find_device(&cfg.mic)?;
     let mic_cfg = mic_dev.default_input_config()?;
@@ -210,11 +226,7 @@ fn open_streams(
         None,
     )?;
 
-    let cable_only = CableOnly {
-        mic: MicReader::new(mic_rx, rate as usize / 100), // 10 ms of mic jitter buffer
-        latency,
-        voices,
-    };
+    let cable_only = cable_only(MicReader::new(mic_rx, rate as usize / 100)); // 10 ms jitter buffer
     let cable = build_output(
         &cfg.cable,
         rate,
@@ -233,11 +245,24 @@ fn open_streams(
     Ok((rate, [mic, cable, monitor]))
 }
 
-/// What only the cable output does: mix in the mic, log latency, publish what is playing.
+/// Peak levels `[sounds, voice]` as f32 bits; non-negative floats order like their bits, so
+/// `fetch_max` works.
+type Peaks = Arc<[AtomicU32; 2]>;
+
+fn store_peak(slot: &AtomicU32, samples: &[f32]) {
+    let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    if peak.is_finite() {
+        slot.fetch_max(peak.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// What only the cable output does: mix in the mic, log latency, publish what is playing and
+/// the peak levels.
 struct CableOnly {
     mic: MicReader,
     latency: HeapProd<Duration>,
     voices: Arc<[AtomicU64; MAX_VOICES]>,
+    peaks: Peaks,
 }
 
 /// An output's command queue with the volumes it reads and which one scales its sounds.
@@ -287,15 +312,20 @@ fn build_output(
             c.mic.begin(data.len() / ch);
         }
         let (mic_gain, sound_gain) = (vols.get(Volume::Mic), vols.get(sound_vol) * SOUND_BOOST);
-        let mut scratch = [0.0f32; CHUNK];
+        let (mut scratch, mut mic) = ([0.0f32; CHUNK], [0.0f32; CHUNK]);
         for out in data.chunks_mut(CHUNK * ch) {
             let buf = &mut scratch[..out.len() / ch];
             buf.fill(0.0);
-            if let Some(c) = cable.as_mut() {
-                c.mic.read(buf);
-                buf.iter_mut().for_each(|s| *s *= mic_gain);
-            }
             mixer.mix_into(buf, sound_gain);
+            if let Some(c) = cable.as_mut() {
+                store_peak(&c.peaks[0], buf);
+                let mic = &mut mic[..buf.len()];
+                mic.fill(0.0);
+                c.mic.read(mic);
+                mic.iter_mut().for_each(|m| *m *= mic_gain);
+                store_peak(&c.peaks[1], mic);
+                buf.iter_mut().zip(mic.iter()).for_each(|(s, m)| *s += m);
+            }
             for (frame, s) in out.chunks_exact_mut(ch).zip(buf.iter()) {
                 let s = soft_limit(*s);
                 // Front left/right only; surround and LFE channels of 5.1/7.1 devices stay silent.

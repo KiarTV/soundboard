@@ -426,13 +426,15 @@ fn on_hotkey(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
     }
 }
 
-/// Sends what is playing (for the progress on the pads) and logs every measured latency.
+/// Sends what is playing (for the progress on the pads) and the levels (for the meters), and
+/// logs every measured latency.
 fn spawn_status_loop(app: AppHandle) {
     std::thread::spawn(move || {
         let mut was_playing = false;
+        let mut was_loud = false;
         loop {
             std::thread::sleep(Duration::from_millis(33));
-            let (latencies, playing) = {
+            let (latencies, playing, peaks) = {
                 let shared = app.state::<Shared>();
                 let mut guard = shared.lock();
                 let b = &mut *guard;
@@ -455,7 +457,7 @@ fn spawn_status_loop(app: AppHandle) {
                         })
                     })
                     .collect();
-                (latencies, playing)
+                (latencies, playing, e.take_peaks())
             };
             for ms in latencies {
                 tracing::info!("latency {ms:.1} ms: trigger to first sample at the cable output");
@@ -465,6 +467,11 @@ fn spawn_status_loop(app: AppHandle) {
                 let _ = app.emit("playing", &playing);
             }
             was_playing = !playing.is_empty();
+            let loud = peaks.iter().any(|&p| p > 0.0);
+            if loud || was_loud {
+                let _ = app.emit("levels", peaks);
+            }
+            was_loud = loud;
         }
     });
 }
@@ -689,20 +696,57 @@ async fn share_sound(
     let file = local_file(&app, &key)?;
     let id = library::upload(&remote, &user_id, &file).await?;
     std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+    move_key(&app, &key, &id);
+    // The library sound itself arrives with the next sync (realtime).
+    reload_sounds(&app, Vec::new());
+    Ok(app.state::<Shared>().lock().snapshot())
+}
+
+/// Moves a sound's hotkey and favorite to its new key.
+fn move_key(app: &AppHandle, from: &str, to: &str) {
     {
         let shared = app.state::<Shared>();
         let mut b = shared.lock();
         let s = &mut b.settings;
-        if let Some(combo) = s.hotkeys.remove(&key) {
-            s.hotkeys.insert(id.clone(), combo);
+        if let Some(combo) = s.hotkeys.remove(from) {
+            s.hotkeys.insert(to.to_string(), combo);
         }
-        if s.favorites.remove(&key) {
-            s.favorites.insert(id);
+        if s.favorites.remove(from) {
+            s.favorites.insert(to.to_string());
         }
         b.save();
     }
-    apply_hotkeys(&app);
-    // The library sound itself arrives with the next sync (realtime).
+    apply_hotkeys(app);
+}
+
+/// File name for a local sound called `name`, or why it can't be one.
+fn local_file_name(name: &str, ext: &str) -> Result<String, String> {
+    let name = name.trim();
+    let bad = name.is_empty()
+        || name.chars().count() > 100
+        || name.ends_with('.')
+        || name
+            .chars()
+            .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c));
+    if bad {
+        return Err(r#"Names can't be empty or contain < > : " / \ | ? *"#.into());
+    }
+    Ok(format!("{name}.{ext}"))
+}
+
+/// Renames one of the user's own sounds (its file); hotkey and favorite stay with it.
+#[tauri::command]
+async fn rename_local_sound(app: AppHandle, key: String, name: String) -> Result<Snapshot, String> {
+    let file = local_file(&app, &key)?;
+    let ext = library::audio_ext(&file).unwrap_or_default();
+    let new_key = local_file_name(&name, &ext)?;
+    let target = settings::sounds_dir().join(&new_key);
+    // Windows file names ignore case, so a case-only rename finds "itself" here.
+    if !new_key.eq_ignore_ascii_case(&key) && target.exists() {
+        return Err("Another sound already has this name.".into());
+    }
+    std::fs::rename(&file, &target).map_err(|e| e.to_string())?;
+    move_key(&app, &key, &new_key);
     reload_sounds(&app, Vec::new());
     Ok(app.state::<Shared>().lock().snapshot())
 }
@@ -753,8 +797,25 @@ pub fn run() {
             sync_library,
             add_sounds,
             delete_local_sound,
+            rename_local_sound,
             share_sound
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_file_name;
+
+    #[test]
+    fn local_names_must_be_file_names() {
+        assert_eq!(
+            local_file_name("  Air horn ", "mp3"),
+            Ok("Air horn.mp3".into())
+        );
+        for bad in ["", "   ", "a/b", "a\\b", "what?", "dots.", "x\ny"] {
+            assert!(local_file_name(bad, "mp3").is_err(), "{bad:?}");
+        }
+    }
 }

@@ -80,6 +80,8 @@ export const api = {
     invoke<[string, string][]>("add_sounds", { paths }),
   deleteLocalSound: (key: string) =>
     invoke<Snapshot>("delete_local_sound", { key }),
+  renameLocalSound: (key: string, name: string) =>
+    invoke<Snapshot>("rename_local_sound", { key, name }),
   shareSound: (remote: Remote, userId: string, key: string) =>
     invoke<Snapshot>("share_sound", { remote, userId, key }),
 };

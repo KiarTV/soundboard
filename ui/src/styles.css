@@ -666,3 +666,68 @@ kbd {
   outline-offset: -10px;
   border-radius: 12px;
 }
+
+/* Levels going into the call; the tick marks 0 dB, where the limiter starts squashing. */
+.meters {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 20px;
+  background: var(--casing);
+  border-top: 1px solid var(--edge);
+}
+
+.meter {
+  display: grid;
+  grid-template-columns: 7ch 1fr 6ch;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.meter-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.meter-bar {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--inset);
+  overflow: hidden;
+}
+
+.meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--fill);
+  background: var(--ok);
+  transition: width 60ms linear;
+}
+
+.meter[data-level="hot"] .meter-fill {
+  background: #e8c35a;
+}
+
+.meter[data-level="over"] .meter-fill {
+  background: var(--alert);
+}
+
+.meter[data-level="over"] .meter-value {
+  color: var(--alert);
+}
+
+.meter-zero {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--zero);
+  width: 2px;
+  background: var(--text);
+  opacity: 0.6;
+}
