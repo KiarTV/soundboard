@@ -43,6 +43,8 @@ pub struct Settings {
     pub hotkeys: BTreeMap<String, String>,
     pub stop_all_hotkey: Option<String>,
     pub mute_mic_hotkey: Option<String>,
+    /// `KeyboardEvent.code` held down while sounds play, e.g. a game's `KeyV`.
+    pub push_to_talk_key: Option<String>,
     pub favorites: BTreeSet<String>,
 }
 

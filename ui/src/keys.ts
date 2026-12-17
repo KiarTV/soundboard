@@ -21,7 +21,7 @@ type KeyInfo = Pick<
 >;
 
 // Keys sent by software (macro tools, SendKeys) often have no code; rebuild it from key.
-function codeOf(e: KeyInfo): string {
+export function codeOf(e: KeyInfo): string {
   if (e.code && e.code !== "Unidentified") return e.code;
   if (/^[a-z]$/i.test(e.key)) return "Key" + e.key.toUpperCase();
   if (/^\d$/.test(e.key)) return "Digit" + e.key;
@@ -75,6 +75,13 @@ const NAMES: Record<string, string> = {
   NumpadDecimal: "Num .",
   NumpadEnter: "Num Enter",
   PageUp: "Page up",
+  CapsLock: "Caps Lock",
+  ShiftLeft: "Left Shift",
+  ShiftRight: "Right Shift",
+  ControlLeft: "Left Ctrl",
+  ControlRight: "Right Ctrl",
+  AltLeft: "Left Alt",
+  AltRight: "Right Alt",
   PageDown: "Page down",
 };
 

@@ -201,8 +201,14 @@ export function SettingsDrawer({
             "Mute my voice",
             settings.muteMicHotkey,
           )}
+          {hotkeyRow(
+            { kind: "pushToTalk" },
+            "Push-to-talk in games",
+            settings.pushToTalkKey,
+          )}
           <p className="muted">
-            Hotkeys for single sounds: right-click a sound.
+            Hotkeys for single sounds: right-click a sound. Push-to-talk: the
+            app holds your game&apos;s talk key while a sound plays.
           </p>
         </section>
 

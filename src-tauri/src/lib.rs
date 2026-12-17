@@ -1,5 +1,6 @@
 mod hotkeys;
 mod library;
+mod ptt;
 mod settings;
 
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use tauri_plugin_global_shortcut::{Shortcut, ShortcutEvent, ShortcutState};
 
 use hotkeys::{Registered, Target};
 use library::{LibrarySound, Remote};
+use ptt::PushToTalk;
 use settings::{DeviceRef, Settings};
 
 /// Rate used to decode sounds while no engine runs (they are decoded again on start).
@@ -57,6 +59,7 @@ struct Board {
     loading: bool,
     mic_muted: bool,
     last_latency_ms: Option<f64>,
+    ptt: PushToTalk,
 }
 
 struct Shared(Mutex<Board>);
@@ -132,6 +135,10 @@ fn resolve(
 
 impl Board {
     fn new(settings: Settings) -> Self {
+        let mut ptt = PushToTalk::default();
+        if let Err(e) = ptt.set(settings.push_to_talk_key.as_deref()) {
+            tracing::warn!("{e}");
+        }
         Self {
             settings,
             devices: Vec::new(),
@@ -149,6 +156,7 @@ impl Board {
             loading: true,
             mic_muted: false,
             last_latency_ms: None,
+            ptt,
         }
     }
 
@@ -164,6 +172,7 @@ impl Board {
             return;
         };
         if let Some(e) = self.engine.as_mut() {
+            self.ptt.press();
             e.play(s.id, &s.data, pressed, mode);
         }
     }
@@ -480,6 +489,7 @@ fn spawn_status_loop(app: AppHandle) {
                         })
                     })
                     .collect();
+                b.ptt.tick(!playing.is_empty(), Instant::now());
                 (latencies, playing, e.take_levels())
             };
             for ms in latencies {
@@ -636,6 +646,16 @@ async fn set_hotkey(
     sync_hotkeys(&app, *recording > 0);
     drop(recording);
     checked.map(|()| shared.lock().snapshot())
+}
+
+/// Sets the key held while sounds play (None: off).
+#[tauri::command]
+fn set_push_to_talk(shared: State<Shared>, code: Option<String>) -> Result<Snapshot, String> {
+    let mut b = shared.lock();
+    b.ptt.set(code.as_deref())?;
+    b.settings.push_to_talk_key = code;
+    b.save();
+    Ok(b.snapshot())
 }
 
 /// Takes the library list from the UI, downloads what is missing and loads it. Signed out,
@@ -877,6 +897,7 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Shared(Mutex::new(Board::new(Settings::load()))))
         .manage(Registered::default())
         .manage(HotkeyGate::default())
@@ -910,6 +931,7 @@ pub fn run() {
             toggle_mic_mute,
             suspend_hotkeys,
             set_hotkey,
+            set_push_to_talk,
             sync_library,
             add_sounds,
             delete_local_sound,
@@ -919,8 +941,14 @@ pub fn run() {
             open_vb_cable,
             share_sound
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running the Tauri app");
+        .build(tauri::generate_context!())
+        .expect("error while building the Tauri app")
+        .run(|app, event| {
+            // Never leave the game's push-to-talk key stuck down.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<Shared>().lock().ptt.release();
+            }
+        });
 }
 
 #[cfg(test)]

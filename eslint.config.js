@@ -20,4 +20,5 @@ export default defineConfig(
   tseslint.configs.strict,
   reactHooks.configs.flat.recommended,
   { languageOptions: { globals: globals.browser } },
+  { files: ["scripts/**"], languageOptions: { globals: globals.node } },
 );

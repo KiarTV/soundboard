@@ -20,6 +20,7 @@ export type Settings = {
   hotkeys: Record<string, string>;
   stopAllHotkey: string | null;
   muteMicHotkey: string | null;
+  pushToTalkKey: string | null;
   favorites: string[];
 };
 
@@ -53,7 +54,11 @@ type Remote = { url: string; key: string; token: string };
 export type LibrarySound = { id: string; name: string; storagePath: string };
 
 export type Target =
-  { kind: "sound"; key: string } | { kind: "stopAll" } | { kind: "muteMic" };
+  | { kind: "sound"; key: string }
+  | { kind: "stopAll" }
+  | { kind: "muteMic" }
+  // UI only: one key, saved with setPushToTalk.
+  | { kind: "pushToTalk" };
 export type Playing = { key: string; progress: number };
 
 export const api = {
@@ -73,6 +78,8 @@ export const api = {
     invoke("suspend_hotkeys", { suspended }),
   setHotkey: (target: Target, combo: string | null) =>
     invoke<Snapshot>("set_hotkey", { target, combo }),
+  setPushToTalk: (code: string | null) =>
+    invoke<Snapshot>("set_push_to_talk", { code }),
   /** Signed out: no remote and no sounds, which leaves only the user's own. */
   syncLibrary: (remote: Remote | null, sounds: LibrarySound[]) =>
     invoke<Snapshot>("sync_library", { remote, sounds }),
@@ -97,8 +104,14 @@ export const api = {
 };
 
 export function hotkeyOf(settings: Settings, target: Target): string | null {
-  if (target.kind === "sound") return settings.hotkeys[target.key] ?? null;
-  return target.kind === "stopAll"
-    ? settings.stopAllHotkey
-    : settings.muteMicHotkey;
+  switch (target.kind) {
+    case "sound":
+      return settings.hotkeys[target.key] ?? null;
+    case "stopAll":
+      return settings.stopAllHotkey;
+    case "muteMic":
+      return settings.muteMicHotkey;
+    case "pushToTalk":
+      return settings.pushToTalkKey;
+  }
 }

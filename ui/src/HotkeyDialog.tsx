@@ -1,18 +1,26 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "./api";
-import { comboFromEvent } from "./keys";
+import { codeOf, comboFromEvent } from "./keys";
 import { Keycaps } from "./Pad";
 
 type Props = {
   /** What the hotkey fires, e.g. "Airhorn" or "Stop all". */
   label: string;
   current: string | null;
+  /** Records one key, any key (a game's push-to-talk key), instead of a combination. */
+  singleKey?: boolean;
   /** Saves (or removes with null); resolves to an error message, or null when saved. */
   onSave: (combo: string | null) => Promise<string | null>;
   onClose: () => void;
 };
 
-export function HotkeyDialog({ label, current, onSave, onClose }: Props) {
+export function HotkeyDialog({
+  label,
+  current,
+  singleKey,
+  onSave,
+  onClose,
+}: Props) {
   const [combo, setCombo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -32,6 +40,11 @@ export function HotkeyDialog({ label, current, onSave, onClose }: Props) {
     if (e.key === "Tab" && !e.ctrlKey && !e.altKey) return; // keep keyboard navigation
     e.preventDefault();
     if (plain && e.key === "Escape") return onClose();
+    if (singleKey) {
+      setCombo(codeOf(e));
+      setError(null);
+      return;
+    }
     const result = comboFromEvent(e);
     if (!result) return;
     if ("error" in result) {
@@ -60,7 +73,7 @@ export function HotkeyDialog({ label, current, onSave, onClose }: Props) {
         aria-labelledby="hotkey-title"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <h2 id="hotkey-title">Hotkey for {label}</h2>
+        <h2 id="hotkey-title">{singleKey ? label : `Hotkey for ${label}`}</h2>
         <div
           ref={field}
           className="key-field"
@@ -79,8 +92,9 @@ export function HotkeyDialog({ label, current, onSave, onClose }: Props) {
           )}
         </div>
         <p id="hotkey-help" className="help">
-          Works in every app and game. If nothing shows up when you press a
-          combination, another app is already using it.
+          {singleKey
+            ? "Press the key your game uses for push-to-talk, and set the game's voice input to CABLE Output."
+            : "Works in every app and game. If nothing shows up when you press a combination, another app is already using it."}
         </p>
         {error && (
           <p className="error" role="alert">

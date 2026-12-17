@@ -15,6 +15,7 @@ import { Meters } from "./Meters";
 import { Pad } from "./Pad";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { TrimDialog } from "./TrimDialog";
+import { UpdateNotice } from "./UpdateNotice";
 import { useAccount } from "./account";
 import { remote, supabase, type LibraryRow } from "./supabase";
 
@@ -211,7 +212,11 @@ export function App() {
     combo: string | null,
   ): Promise<string | null> {
     try {
-      setSnap(await api.setHotkey(target, combo));
+      setSnap(
+        await (target.kind === "pushToTalk"
+          ? api.setPushToTalk(combo)
+          : api.setHotkey(target, combo)),
+      );
       return null;
     } catch (e) {
       return String(e);
@@ -323,6 +328,7 @@ export function App() {
         </button>
       </header>
 
+      <UpdateNotice />
       {snap.audioError && !snap.loading && (
         <div className="notice" role="alert">
           <span>{snap.audioError}</span>
@@ -465,6 +471,7 @@ export function App() {
         <HotkeyDialog
           label={hotkeyEdit.label}
           current={hotkeyOf(settings, hotkeyEdit.target)}
+          singleKey={hotkeyEdit.target.kind === "pushToTalk"}
           onSave={(combo) => saveHotkey(hotkeyEdit.target, combo)}
           onClose={() => setHotkeyEdit(null)}
         />
