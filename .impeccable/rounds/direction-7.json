@@ -1,0 +1,42 @@
+{
+  "title": "Calm and grown-up",
+  "question": "Discord-like calm dark grey, one accent colour, small sharp corners, hotkeys as keys on the right of each sound. Three layouts. Pick one or steer in words.",
+  "options": [
+    {
+      "id": "c1-sidebar",
+      "kind": "grounded",
+      "label": "Sidebar",
+      "thesis": "Side list for All / Favorites / Mine / Group with Stop all at the bottom, pad grid in the middle, editor on the right only while a sound is picked.",
+      "palette": ["#1c1d21", "#25262b", "#6b78ff"],
+      "materials": ["sidebar", "pads"],
+      "viewport": "Sidebar, grid, editor.",
+      "risk": "Three columns when editing.",
+      "html": ".impeccable/mocks/decision/c1-sidebar.html"
+    },
+    {
+      "id": "c2-list",
+      "kind": "grounded",
+      "label": "List",
+      "thesis": "Two columns of slim rows: play, name, who, length, hotkey on the right. The editor opens under the picked row.",
+      "palette": ["#1c1d21", "#16171a", "#3ba1ff"],
+      "materials": ["rows", "hairlines"],
+      "viewport": "Header, rows, status and meters at the bottom.",
+      "risk": "Less like a pad board.",
+      "html": ".impeccable/mocks/decision/c2-list.html"
+    },
+    {
+      "id": "c3-pads",
+      "kind": "grounded",
+      "label": "Pads",
+      "thesis": "Six-column pads fill the window; picking a sound opens a slim editor strip above the meters.",
+      "palette": ["#1c1d21", "#25262b", "#2fbf8f"],
+      "materials": ["pads", "bottom strip"],
+      "viewport": "Header, pads, editor strip, status bar.",
+      "risk": "Closest to the current app.",
+      "html": ".impeccable/mocks/decision/c3-pads.html"
+    }
+  ],
+  "reroll": { "registers": ["safer", "bolder"] },
+  "buildPath": { "value": "code" },
+  "steer": true
+}

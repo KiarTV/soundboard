@@ -1,0 +1,69 @@
+{
+  "title": "Pick a colour for Soundboard",
+  "question": "Same layout as Friendly app, five colour worlds a small step from it. Pick one or steer in words.",
+  "options": [
+    {
+      "id": "v1-evening",
+      "kind": "grounded",
+      "label": "Evening",
+      "thesis": "Friendly app after dark: soft dark cards, tangerine only on what you press.",
+      "palette": ["#1d2027", "#2a2e37", "#f3efe9", "#ff7a3d"],
+      "materials": ["soft cards", "rounded type"],
+      "viewport": "Friendly app layout on a dark ground.",
+      "risk": "Closest to the usual dark soundboard if the orange spreads.",
+      "comp": ".impeccable/mocks/decision/v1-evening.webp",
+      "html": ".impeccable/mocks/decision/v1-evening.html"
+    },
+    {
+      "id": "v2-mint",
+      "kind": "grounded",
+      "label": "Mint",
+      "thesis": "Cool mint ground, white cards, coral for actions.",
+      "palette": ["#d9efe4", "#ffffff", "#15302a", "#ff5d5d"],
+      "materials": ["soft cards", "rounded type"],
+      "viewport": "Friendly app layout on mint.",
+      "risk": "Bright when you alt-tab from a dark game.",
+      "comp": ".impeccable/mocks/decision/v2-mint.webp",
+      "html": ".impeccable/mocks/decision/v2-mint.html"
+    },
+    {
+      "id": "v3-sky",
+      "kind": "grounded",
+      "label": "Sky",
+      "thesis": "Pale blue ground, navy keys, a warm yellow for actions.",
+      "palette": ["#dbe8fb", "#ffffff", "#14213d", "#ffb000"],
+      "materials": ["soft cards", "geometric rounded type"],
+      "viewport": "Friendly app layout on sky blue, Rubik type.",
+      "risk": "Blue and white can feel like an office tool if the yellow is timid.",
+      "comp": ".impeccable/mocks/decision/v3-sky.webp",
+      "html": ".impeccable/mocks/decision/v3-sky.html"
+    },
+    {
+      "id": "v4-lilac",
+      "kind": "grounded",
+      "label": "Lilac",
+      "thesis": "Soft lilac ground with a teal action colour.",
+      "palette": ["#e9e2fa", "#ffffff", "#261a40", "#0f9d8a"],
+      "materials": ["soft cards", "rounded type"],
+      "viewport": "Friendly app layout on lilac.",
+      "risk": "Lilac reads sweet; the dark ink keeps it grown-up.",
+      "comp": ".impeccable/mocks/decision/v4-lilac.webp",
+      "html": ".impeccable/mocks/decision/v4-lilac.html"
+    },
+    {
+      "id": "v5-charcoal",
+      "kind": "grounded",
+      "label": "Charcoal",
+      "thesis": "Warm charcoal cards with lime only on what you press.",
+      "palette": ["#24272c", "#30343a", "#f1f3ee", "#c6f432"],
+      "materials": ["soft cards", "geometric rounded type"],
+      "viewport": "Friendly app layout on charcoal, Rubik type.",
+      "risk": "Lime edges toward gamer neon if it glows; it stays flat.",
+      "comp": ".impeccable/mocks/decision/v5-charcoal.webp",
+      "html": ".impeccable/mocks/decision/v5-charcoal.html"
+    }
+  ],
+  "reroll": { "registers": ["safer", "bolder"] },
+  "buildPath": { "value": "code" },
+  "steer": true
+}
