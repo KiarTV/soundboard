@@ -154,6 +154,17 @@ h3 {
   color: var(--text);
 }
 
+.btn.danger {
+  border-color: rgb(255 99 105 / 0.45);
+  background: rgb(255 99 105 / 0.14);
+  color: var(--alert);
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: rgb(255 99 105 / 0.22);
+  border-color: rgb(255 99 105 / 0.6);
+}
+
 .btn.small {
   height: 28px;
   padding: 0 10px;
@@ -273,6 +284,10 @@ h3 {
 
 .search input::placeholder {
   color: var(--faint);
+}
+
+.mic {
+  min-width: 132px;
 }
 
 .mic[aria-pressed="true"] {
@@ -416,7 +431,8 @@ h3 {
   font-size: 12.5px;
   font-weight: 550;
   cursor: pointer;
-  opacity: 0;
+  opacity: 0.45;
+  transition: opacity 100ms;
 }
 
 .row-item:hover .row-edit,
@@ -608,17 +624,11 @@ kbd {
 
 /* ---------- overlays ---------- */
 
-.dialog-backdrop,
-.drawer-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 10;
-}
-
 /* ---------- dialog ---------- */
 
-.dialog-backdrop,
-.drawer-backdrop {
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
   background: rgb(0 0 0 / 0.55);
   backdrop-filter: blur(2px);
 }
@@ -706,65 +716,142 @@ kbd {
   margin-top: 20px;
 }
 
-/* ---------- settings drawer ---------- */
+/* ---------- settings page ---------- */
 
-.drawer {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: min(420px, 100%);
-  overflow-y: auto;
-  background: var(--surface);
-  border-left: 1px solid var(--line);
+.settings {
+  flex: 1;
   outline: none;
-}
-
-.drawer-head {
-  position: sticky;
-  top: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 20px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
-}
-
-.drawer-head h2 {
-  font-size: 17px;
-}
-
-.drawer section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 18px 20px;
-  border-bottom: 1px solid var(--line);
 }
 
-.drawer h3,
-.drawer legend {
+.settings-title {
+  font-size: 15px;
+}
+
+.settings-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 200px minmax(0, 640px);
+  justify-content: center;
+  gap: 40px;
+  padding: 28px 24px 40px;
+}
+
+.settings-nav {
+  position: sticky;
+  top: 84px;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-nav button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms,
+    color 120ms;
+}
+
+.settings-nav button:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.settings-nav button[aria-current="page"] {
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--highlight);
+}
+
+.settings-nav button[aria-current="page"] svg {
+  color: var(--accent);
+}
+
+.settings-content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.settings-content h2 {
+  font-size: 20px;
+  margin-bottom: 4px;
+}
+
+.settings-content section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--highlight);
+}
+
+.settings-content section > p {
+  margin: 0;
+}
+
+.settings-content h3,
+.settings-content legend {
   font-size: 14px;
   font-weight: 650;
 }
 
-.drawer fieldset {
+.settings-content fieldset {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   margin: 0;
   padding: 0;
   border: 0;
 }
 
-.drawer legend {
+.settings-content legend {
   margin-bottom: 4px;
   padding: 0;
 }
 
-.drawer .btn.primary {
-  align-self: flex-start;
+.settings-content .error {
+  margin: 0;
+}
+
+.row.center {
+  align-items: center;
+  gap: 12px;
+}
+
+.setting-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.setting-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+}
+
+.setting-rows .setting-row + .setting-row {
+  border-top: 1px solid var(--line);
 }
 
 .field {
@@ -868,13 +955,6 @@ kbd {
   accent-color: var(--accent);
 }
 
-.hotkey-row {
-  display: grid;
-  grid-template-columns: 1fr auto auto;
-  align-items: center;
-  gap: 12px;
-}
-
 .path {
   margin: 0;
   font-size: 13px;
@@ -899,6 +979,15 @@ kbd {
   .bottombar .meters {
     grid-column: 1 / -1;
     grid-row: 1;
+  }
+  .settings-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    padding: 16px 12px 24px;
+  }
+  .settings-nav {
+    position: static;
+    flex-direction: row;
   }
 }
 

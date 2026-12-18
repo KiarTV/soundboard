@@ -20,7 +20,7 @@ import {
 import { HotkeyDialog } from "./HotkeyDialog";
 import { Meters } from "./Meters";
 import { Keycaps, SoundEditor, SoundRow } from "./SoundRow";
-import { SettingsDrawer } from "./SettingsDrawer";
+import { Settings as SettingsPage } from "./Settings";
 import { TrimDialog } from "./TrimDialog";
 import { UpdateNotice } from "./UpdateNotice";
 import { useAccount } from "./account";
@@ -77,6 +77,7 @@ export function App() {
   }, []);
 
   const onSnap = useCallback((s: Snapshot) => setSnap(s), []);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
 
   // The library: load it, hand it to Rust (which downloads what is missing), and again on
   // every insert, rename or delete anyone makes. Signed out, only the user's own sounds show.
@@ -166,14 +167,13 @@ export function App() {
 
   async function deleteSound(sound: Sound) {
     const row = rows?.find((r) => r.id === sound.key);
-    if (!row || !window.confirm(`Delete “${sound.name}” for everyone?`)) return;
+    if (!row) return;
     const { error } = await supabase.from("sounds").delete().eq("id", row.id);
     if (error) return setLibraryError(`Could not delete: ${error.message}`);
     await supabase.storage.from("sounds").remove([row.storage_path]);
   }
 
   async function deleteLocal(sound: Sound) {
-    if (!window.confirm(`Delete “${sound.name}” from this PC?`)) return;
     try {
       setSnap(await api.deleteLocalSound(sound.key));
     } catch (e) {
@@ -287,177 +287,190 @@ export function App() {
 
   return (
     <div className="app" data-dragging={dragging || undefined}>
-      <header className="topbar">
-        <span className="wordmark">Soundboard</span>
-        <div className="tabs" role="group" aria-label="Show">
-          {FILTERS.map(([f, label]) => (
+      {settingsOpen ? (
+        <SettingsPage
+          snap={snap}
+          account={account ?? null}
+          latencyMs={latencyMs ?? snap.lastLatencyMs}
+          onSnap={onSnap}
+          onEditHotkey={(target, label) => setHotkeyEdit({ target, label })}
+          onClose={closeSettings}
+        />
+      ) : (
+        <>
+          <header className="topbar">
+            <span className="wordmark">Soundboard</span>
+            <div className="tabs" role="group" aria-label="Show">
+              {FILTERS.map(([f, label]) => (
+                <button
+                  key={f}
+                  type="button"
+                  aria-pressed={filter === f}
+                  onClick={() => setFilter(f)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <label className="search">
+              <Search size={15} />
+              <input
+                type="search"
+                placeholder="Search sounds"
+                aria-label="Search sounds"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+            <span className="spacer" />
             <button
-              key={f}
               type="button"
-              aria-pressed={filter === f}
-              onClick={() => setFilter(f)}
+              className="btn mic"
+              aria-pressed={snap.micMuted}
+              onClick={() => api.toggleMicMute().then(setSnap)}
             >
-              {label}
+              {snap.micMuted ? <MicOff size={15} /> : <Mic size={15} />}
+              {snap.micMuted ? "Voice muted" : "Mute my voice"}
             </button>
-          ))}
-        </div>
-        <label className="search">
-          <Search size={15} />
-          <input
-            type="search"
-            placeholder="Search sounds"
-            aria-label="Search sounds"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
-        <span className="spacer" />
-        <button
-          type="button"
-          className="btn mic"
-          aria-pressed={snap.micMuted}
-          onClick={() => api.toggleMicMute().then(setSnap)}
-        >
-          {snap.micMuted ? <MicOff size={15} /> : <Mic size={15} />}
-          {snap.micMuted ? "Voice muted" : "Mute my voice"}
-        </button>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => setSettingsOpen(true)}
-        >
-          <Settings size={15} />
-          Settings
-        </button>
-      </header>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setSettingsOpen(true)}
+            >
+              <Settings size={15} />
+              Settings
+            </button>
+          </header>
 
-      <UpdateNotice />
-      {snap.audioError && !snap.loading && (
-        <div className="notice" role="alert">
-          <span>{snap.audioError}</span>
-          {!snap.activeDevices.cable && (
-            <button
-              type="button"
-              className="btn small"
-              onClick={() => api.openVbCable()}
-            >
-              Get VB-Cable
-            </button>
+          <UpdateNotice />
+          {snap.audioError && !snap.loading && (
+            <div className="notice" role="alert">
+              <span>{snap.audioError}</span>
+              {!snap.activeDevices.cable && (
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() => api.openVbCable()}
+                >
+                  Get VB-Cable
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => setSettingsOpen(true)}
+              >
+                Open settings
+              </button>
+            </div>
           )}
-          <button
-            type="button"
-            className="btn small"
-            onClick={() => setSettingsOpen(true)}
-          >
-            Open settings
-          </button>
-        </div>
-      )}
-      {libraryError && (
-        <div className="notice" role="alert">
-          <span>{libraryError}</span>
-        </div>
-      )}
-      {sharing > 0 && (
-        <div className="notice quiet" role="status">
-          <span>
-            Sharing {sharing} {sharing === 1 ? "sound" : "sounds"}…
-          </span>
-        </div>
-      )}
-      {fileErrors.length > 0 && (
-        <div className="notice" role="alert">
-          <span>
-            {fileErrors.map(([file, reason]) => (
-              <span key={file} className="line">
-                {file}: {reason}
+          {libraryError && (
+            <div className="notice" role="alert">
+              <span>{libraryError}</span>
+            </div>
+          )}
+          {sharing > 0 && (
+            <div className="notice quiet" role="status">
+              <span>
+                Sharing {sharing} {sharing === 1 ? "sound" : "sounds"}…
               </span>
-            ))}
-          </span>
-          <button
-            type="button"
-            className="btn small"
-            onClick={() => setFileErrors([])}
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-      {snap.failed.length > 0 && (
-        <div className="notice quiet">
-          <span>
-            Could not load{" "}
-            {snap.failed.length === 1 ? "this sound" : "these sounds"}:{" "}
-            {snap.failed.map(([name, reason]) => (
-              <span key={name} title={reason} className="file">
-                {name}
+            </div>
+          )}
+          {fileErrors.length > 0 && (
+            <div className="notice" role="alert">
+              <span>
+                {fileErrors.map(([file, reason]) => (
+                  <span key={file} className="line">
+                    {file}: {reason}
+                  </span>
+                ))}
               </span>
-            ))}
-          </span>
-        </div>
-      )}
-      {snap.hotkeyErrors.length > 0 && (
-        <div className="notice quiet">
-          <span>
-            Another app uses {snap.hotkeyErrors.join(", ")}, so{" "}
-            {snap.hotkeyErrors.length === 1
-              ? "that hotkey does"
-              : "those hotkeys do"}{" "}
-            nothing here. Pick a different combination.
-          </span>
-        </div>
-      )}
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => setFileErrors([])}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+          {snap.failed.length > 0 && (
+            <div className="notice quiet">
+              <span>
+                Could not load{" "}
+                {snap.failed.length === 1 ? "this sound" : "these sounds"}:{" "}
+                {snap.failed.map(([name, reason]) => (
+                  <span key={name} title={reason} className="file">
+                    {name}
+                  </span>
+                ))}
+              </span>
+            </div>
+          )}
+          {snap.hotkeyErrors.length > 0 && (
+            <div className="notice quiet">
+              <span>
+                Another app uses {snap.hotkeyErrors.join(", ")}, so{" "}
+                {snap.hotkeyErrors.length === 1
+                  ? "that hotkey does"
+                  : "those hotkeys do"}{" "}
+                nothing here. Pick a different combination.
+              </span>
+            </div>
+          )}
 
-      <main className="board">
-        {syncing && empty ? (
-          <p className="empty-text">Loading sounds…</p>
-        ) : empty ? (
-          <div className="empty">
-            <h1>No sounds yet</h1>
-            <p>
-              Drop MP3, WAV, OGG or FLAC files onto this window to add them.
-              {!account &&
-                " Sign in with your email in Settings to get the shared sounds too."}
-            </p>
-          </div>
-        ) : visible.length === 0 ? (
-          <p className="empty-text">
-            {filter === "favorites" && !query
-              ? "No favorites yet. Open a sound with Edit to add it."
-              : query
-                ? `No sound matches “${query}”.`
-                : filter === "mine"
-                  ? "None of your own yet. Drop audio files onto this window."
-                  : "Nothing here yet."}
-          </p>
-        ) : (
-          <div className="list">
-            {visible.map((s) => {
-              const open = editing === s.key;
-              return (
-                <Fragment key={s.key}>
-                  <SoundRow
-                    sound={s}
-                    progress={playing[s.key]}
-                    combo={settings.hotkeys[s.key] ?? null}
-                    owner={isMine(s) ? "You" : "Group"}
-                    favorite={settings.favorites.includes(s.key)}
-                    open={open}
-                    onPlay={() => api.play(s.key)}
-                    onEdit={() => setEditing(open ? null : s.key)}
-                  />
-                  {open && editor(s)}
-                </Fragment>
-              );
-            })}
-          </div>
-        )}
-        {!empty && (
-          <p className="drop-hint">
-            Drop audio files onto this window to add sounds.
-          </p>
-        )}
-      </main>
+          <main className="board">
+            {syncing && empty ? (
+              <p className="empty-text">Loading sounds…</p>
+            ) : empty ? (
+              <div className="empty">
+                <h1>No sounds yet</h1>
+                <p>
+                  Drop MP3, WAV, OGG or FLAC files onto this window to add them.
+                  {!account &&
+                    " Sign in with your email in Settings to get the shared sounds too."}
+                </p>
+              </div>
+            ) : visible.length === 0 ? (
+              <p className="empty-text">
+                {filter === "favorites" && !query
+                  ? "No favorites yet. Open a sound with Edit to add it."
+                  : query
+                    ? `No sound matches “${query}”.`
+                    : filter === "mine"
+                      ? "None of your own yet. Drop audio files onto this window."
+                      : "Nothing here yet."}
+              </p>
+            ) : (
+              <div className="list">
+                {visible.map((s) => {
+                  const open = editing === s.key;
+                  return (
+                    <Fragment key={s.key}>
+                      <SoundRow
+                        sound={s}
+                        progress={playing[s.key]}
+                        combo={settings.hotkeys[s.key] ?? null}
+                        owner={isMine(s) ? "You" : "Group"}
+                        favorite={settings.favorites.includes(s.key)}
+                        open={open}
+                        onPlay={() => api.play(s.key)}
+                        onEdit={() => setEditing(open ? null : s.key)}
+                      />
+                      {open && editor(s)}
+                    </Fragment>
+                  );
+                })}
+              </div>
+            )}
+            {!empty && (
+              <p className="drop-hint">
+                Drop audio files onto this window to add sounds.
+              </p>
+            )}
+          </main>
+        </>
+      )}
 
       <footer className="bottombar">
         <span className="status" role="status">
@@ -482,16 +495,6 @@ export function App() {
         </button>
       </footer>
 
-      {settingsOpen && (
-        <SettingsDrawer
-          snap={snap}
-          account={account ?? null}
-          latencyMs={latencyMs ?? snap.lastLatencyMs}
-          onSnap={onSnap}
-          onEditHotkey={(target, label) => setHotkeyEdit({ target, label })}
-          onClose={() => setSettingsOpen(false)}
-        />
-      )}
       {trimming && (
         <TrimDialog
           sound={trimming}

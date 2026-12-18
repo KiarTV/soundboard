@@ -33,7 +33,7 @@ function SignIn() {
 
   return (
     <section>
-      <h3>Account</h3>
+      <h3>Sign in with your email</h3>
       <p className="muted">
         Sign in to get the shared sounds. You get a code by email, no password
         needed.
@@ -89,7 +89,11 @@ function SignIn() {
           )}
         </div>
       </form>
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
     </section>
   );
 }
@@ -129,13 +133,13 @@ function SignedIn({ account }: { account: Account }) {
   return (
     <>
       <section>
-        <h3>Account</h3>
+        <h3>Signed in</h3>
         <p className="muted">
           Signed in as {account.session.user.email}.{" "}
           {!profile
             ? "Loading your account…"
             : profile.approved
-              ? "Right-click one of your own sounds to share it with everyone."
+              ? "To share one of your own sounds, open it with Edit."
               : "You can use the shared sounds. Sharing your own needs the admin's OK."}
         </p>
         <div className="row">
@@ -163,7 +167,7 @@ function SignedIn({ account }: { account: Account }) {
             </p>
           )}
           {people.map((p) => (
-            <div key={p.id} className="hotkey-row">
+            <div key={p.id} className="setting-row">
               <span>
                 {p.email}
                 {!p.approved && <span className="muted"> (can't share)</span>}
@@ -177,7 +181,11 @@ function SignedIn({ account }: { account: Account }) {
               </button>
             </div>
           ))}
-          {error && <p role="alert">{error}</p>}
+          {error && (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          )}
         </section>
       )}
     </>

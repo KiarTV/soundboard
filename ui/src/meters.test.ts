@@ -29,7 +29,7 @@ describe("meter ballistics", () => {
 
 describe("volume slider curve", () => {
   it("round-trips the common values and keeps the ends", async () => {
-    const { sliderOf, percentOf } = await import("./SettingsDrawer");
+    const { sliderOf, percentOf } = await import("./Settings");
     for (const p of [0, 50, 100, 200, 1000, 5000])
       expect(Math.abs(percentOf(sliderOf(p / 100)) - p)).toBeLessThanOrEqual(
         p / 50,

@@ -123,9 +123,15 @@ type EditorProps = {
 export function SoundEditor(p: EditorProps) {
   // App keys the editor by sound and name, so a rename elsewhere resets this field.
   const [name, setName] = useState(p.sound.name);
+  // Delete asks once more on the button itself instead of a popup.
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const { onClose } = p;
+  // Escape closes the editor, unless a dialog (hotkey, trim) is open on top of it.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) =>
+      e.key === "Escape" &&
+      !document.querySelector('[aria-modal="true"]') &&
+      onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
@@ -202,8 +208,19 @@ export function SoundEditor(p: EditorProps) {
           {p.favorite ? "Remove from favorites" : "Add to favorites"}
         </button>
         {p.deleteLabel && (
-          <button type="button" className="btn" onClick={p.onDelete}>
-            {p.deleteLabel}
+          <button
+            type="button"
+            className={confirmDelete ? "btn danger" : "btn"}
+            onClick={() =>
+              confirmDelete ? p.onDelete() : setConfirmDelete(true)
+            }
+            onBlur={() => setConfirmDelete(false)}
+          >
+            {confirmDelete
+              ? p.sound.local
+                ? "Click again to delete"
+                : "Click again: deletes it for everyone"
+              : p.deleteLabel}
           </button>
         )}
         <span className="spacer" />
