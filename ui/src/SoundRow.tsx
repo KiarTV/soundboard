@@ -5,6 +5,7 @@ import {
   type MouseEvent,
 } from "react";
 import type { Sound } from "./api";
+import { Pencil, Play, Square, X } from "lucide-react";
 import { comboKeys } from "./keys";
 
 export function Keycaps({ combo }: { combo: string }) {
@@ -19,18 +20,6 @@ export function Keycaps({ combo }: { combo: string }) {
 
 export function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
-}
-
-function PlayIcon({ playing }: { playing: boolean }) {
-  return (
-    <svg className="row-icon" viewBox="0 0 12 12" aria-hidden>
-      {playing ? (
-        <rect x="2" y="2" width="8" height="8" />
-      ) : (
-        <path d="M3 1.5v9l7.5-4.5z" />
-      )}
-    </svg>
-  );
 }
 
 type RowProps = {
@@ -79,7 +68,13 @@ export function SoundRow({
         onClick={onPlay}
         aria-label={`Play ${sound.name}${combo ? `, hotkey ${comboKeys(combo).join(" ")}` : ""}${playing ? ", playing" : ""}`}
       >
-        <PlayIcon playing={playing} />
+        <span className="row-icon">
+          {playing ? (
+            <Square size={12} fill="currentColor" strokeWidth={0} />
+          ) : (
+            <Play size={13} fill="currentColor" strokeWidth={0} />
+          )}
+        </span>
         <span className="row-name">
           {sound.name}
           {favorite && <span className="row-fav"> ★</span>}
@@ -98,6 +93,7 @@ export function SoundRow({
         aria-expanded={open}
         onClick={onEdit}
       >
+        <Pencil size={13} />
         Edit
       </button>
     </div>
@@ -150,8 +146,13 @@ export function SoundEditor(p: EditorProps) {
             {seconds(p.sound.durationMs)}
           </span>
         </div>
-        <button type="button" className="btn quiet" onClick={p.onClose}>
-          Close
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Close"
+          onClick={p.onClose}
+        >
+          <X size={16} />
         </button>
       </div>
       <label className="field">

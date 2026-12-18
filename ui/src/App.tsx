@@ -8,6 +8,7 @@ import {
 } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { Mic, MicOff, Search, Settings, Square } from "lucide-react";
 import {
   api,
   hotkeyOf,
@@ -300,14 +301,16 @@ export function App() {
             </button>
           ))}
         </div>
-        <input
-          type="search"
-          className="search"
-          placeholder="Search sounds"
-          aria-label="Search sounds"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
+        <label className="search">
+          <Search size={15} />
+          <input
+            type="search"
+            placeholder="Search sounds"
+            aria-label="Search sounds"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
         <span className="spacer" />
         <button
           type="button"
@@ -315,6 +318,7 @@ export function App() {
           aria-pressed={snap.micMuted}
           onClick={() => api.toggleMicMute().then(setSnap)}
         >
+          {snap.micMuted ? <MicOff size={15} /> : <Mic size={15} />}
           {snap.micMuted ? "Voice muted" : "Mute my voice"}
         </button>
         <button
@@ -322,6 +326,7 @@ export function App() {
           className="btn"
           onClick={() => setSettingsOpen(true)}
         >
+          <Settings size={15} />
           Settings
         </button>
       </header>
@@ -471,6 +476,7 @@ export function App() {
           className="btn stop-all"
           onClick={() => api.stopAll()}
         >
+          <Square size={12} fill="currentColor" strokeWidth={0} />
           Stop all
           {settings.stopAllHotkey && <Keycaps combo={settings.stopAllHotkey} />}
         </button>

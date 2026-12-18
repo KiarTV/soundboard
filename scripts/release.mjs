@@ -61,7 +61,10 @@ writeFileSync(
   ),
 );
 
-run("git add -A");
+// Only the version bump; anything else uncommitted stays out of the release commit.
+run(
+  "git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml Cargo.lock",
+);
 run(
   `git commit -q -m "Release ${tag}" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"`,
 );

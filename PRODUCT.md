@@ -30,7 +30,7 @@ to every member's board, with sharing approved by the admin. Not a public sound 
 ## Operating Context
 
 - Discord (input device "CABLE Output") or a game's voice chat with push-to-talk; VB-Cable as
-  the virtual mic; SteelSeries Sonar on Kiar's PC.
+  the virtual mic.
 - Fullscreen games in front; the app window behind. Global hotkeys and an optional game
   push-to-talk key held while sounds play.
 - Sounds come from Discord soundboard downloads (Opus .ogg), MP3/WAV/FLAC files dropped onto
