@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "./api";
 import { codeOf, comboFromEvent } from "./keys";
-import { Keycaps } from "./Pad";
+import { Keycaps } from "./SoundRow";
 
 type Props = {
   /** What the hotkey fires, e.g. "Airhorn" or "Stop all". */

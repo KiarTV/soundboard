@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
@@ -10,16 +17,21 @@ import {
   type Target,
 } from "./api";
 import { HotkeyDialog } from "./HotkeyDialog";
-import { Menu } from "./Menu";
 import { Meters } from "./Meters";
-import { Pad } from "./Pad";
+import { Keycaps, SoundEditor, SoundRow } from "./SoundRow";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { TrimDialog } from "./TrimDialog";
 import { UpdateNotice } from "./UpdateNotice";
 import { useAccount } from "./account";
 import { remote, supabase, type LibraryRow } from "./supabase";
 
-type MenuState = { sound: Sound; x: number; y: number };
+type Filter = "all" | "favorites" | "mine" | "group";
+const FILTERS: [Filter, string][] = [
+  ["all", "All"],
+  ["favorites", "Favorites"],
+  ["mine", "Mine"],
+  ["group", "Group"],
+];
 type HotkeyEdit = { target: Target; label: string };
 
 export function App() {
@@ -41,8 +53,8 @@ export function App() {
   const [playing, setPlaying] = useState<Record<string, number>>({});
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [query, setQuery] = useState("");
-  const [favoritesOnly, setFavoritesOnly] = useState(false);
-  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [editing, setEditing] = useState<string | null>(null);
   const [hotkeyEdit, setHotkeyEdit] = useState<HotkeyEdit | null>(null);
   const [trimming, setTrimming] = useState<Sound | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -126,15 +138,25 @@ export function App() {
     };
   }, []);
 
+  /** The user's own: a local file, or a library sound they shared. */
+  const isMine = useCallback(
+    (s: Sound) =>
+      s.local || rows?.find((r) => r.id === s.key)?.uploader === userId,
+    [rows, userId],
+  );
+
   const visible = useMemo(() => {
     if (!snap) return [];
     const q = query.trim().toLowerCase();
     return snap.sounds.filter(
       (s) =>
         (!q || s.name.toLowerCase().includes(q)) &&
-        (!favoritesOnly || snap.settings.favorites.includes(s.key)),
+        (filter === "all" ||
+          (filter === "favorites"
+            ? snap.settings.favorites.includes(s.key)
+            : isMine(s) === (filter === "mine"))),
     );
-  }, [snap, query, favoritesOnly]);
+  }, [snap, query, filter, isMine]);
 
   if (!snap) return <div className="app" />;
   const { settings } = snap;
@@ -158,9 +180,7 @@ export function App() {
     }
   }
 
-  async function rename(sound: Sound) {
-    const name = window.prompt("New name", sound.name)?.trim();
-    if (!name || name === sound.name) return;
+  async function rename(sound: Sound, name: string) {
     if (sound.local) {
       try {
         setSnap(await api.renameLocalSound(sound.key, name));
@@ -223,61 +243,63 @@ export function App() {
     }
   }
 
-  function menuItems(sound: Sound) {
-    const favorite = settings.favorites.includes(sound.key);
-    const combo = settings.hotkeys[sound.key];
+  function editor(sound: Sound) {
     const target: Target = { kind: "sound", key: sound.key };
-    return [
-      {
-        label: "Play on my headset only",
-        onSelect: () => api.preview(sound.key),
-      },
-      {
-        label: favorite ? "Remove from favorites" : "Add to favorites",
-        onSelect: () => api.toggleFavorite(sound.key).then(setSnap),
-      },
-      {
-        label: combo ? "Change hotkey…" : "Set hotkey…",
-        onSelect: () => setHotkeyEdit({ target, label: sound.name }),
-      },
-      ...(combo
-        ? [{ label: "Remove hotkey", onSelect: () => saveHotkey(target, null) }]
-        : []),
-      ...(sound.local
-        ? [
-            ...(profile?.approved
-              ? [
-                  {
-                    label: "Share with everyone",
-                    onSelect: () => setTrimming(sound),
-                  },
-                ]
-              : []),
-            { label: "Rename…", onSelect: () => rename(sound) },
-            {
-              label: "Delete from this PC",
-              onSelect: () => deleteLocal(sound),
-            },
-          ]
-        : isAdmin || rows?.find((r) => r.id === sound.key)?.uploader === userId
-          ? [
-              { label: "Rename…", onSelect: () => rename(sound) },
-              {
-                label: "Delete from library",
-                onSelect: () => deleteSound(sound),
-              },
-            ]
-          : []),
-    ];
+    const combo = settings.hotkeys[sound.key] ?? null;
+    const own = isMine(sound);
+    const mayEdit = sound.local || isAdmin || own;
+    return (
+      <SoundEditor
+        key={sound.key + sound.name}
+        sound={sound}
+        owner={own ? "You" : "Group"}
+        combo={combo}
+        favorite={settings.favorites.includes(sound.key)}
+        canRename={mayEdit}
+        canShare={sound.local && !!profile?.approved}
+        deleteLabel={
+          sound.local
+            ? "Delete from this PC"
+            : mayEdit
+              ? "Delete from library"
+              : null
+        }
+        onRename={(name) => rename(sound, name)}
+        onHotkey={() => setHotkeyEdit({ target, label: sound.name })}
+        onRemoveHotkey={() => saveHotkey(target, null)}
+        onFavorite={() => api.toggleFavorite(sound.key).then(setSnap)}
+        onListen={() => api.preview(sound.key)}
+        onShare={() => setTrimming(sound)}
+        onDelete={() => (sound.local ? deleteLocal(sound) : deleteSound(sound))}
+        onClose={() => setEditing(null)}
+      />
+    );
   }
 
   const empty = snap.sounds.length === 0;
+  const playingKeys = Object.keys(playing);
+  const nowPlaying =
+    playingKeys.length > 1
+      ? `${playingKeys.length} sounds`
+      : snap.sounds.find((s) => s.key === playingKeys[0])?.name;
   const syncing = (userId !== null && rows === null) || snap.loading;
 
   return (
     <div className="app" data-dragging={dragging || undefined}>
       <header className="topbar">
         <span className="wordmark">Soundboard</span>
+        <div className="tabs" role="group" aria-label="Show">
+          {FILTERS.map(([f, label]) => (
+            <button
+              key={f}
+              type="button"
+              aria-pressed={filter === f}
+              onClick={() => setFilter(f)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <input
           type="search"
           className="search"
@@ -286,42 +308,18 @@ export function App() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <div className="segmented" role="group" aria-label="Show">
-          <button
-            type="button"
-            aria-pressed={!favoritesOnly}
-            onClick={() => setFavoritesOnly(false)}
-          >
-            All
-          </button>
-          <button
-            type="button"
-            aria-pressed={favoritesOnly}
-            onClick={() => setFavoritesOnly(true)}
-          >
-            Favorites
-          </button>
-        </div>
         <span className="spacer" />
         <button
           type="button"
-          className="mic"
+          className="btn mic"
           aria-pressed={snap.micMuted}
           onClick={() => api.toggleMicMute().then(setSnap)}
         >
-          <span className="mic-dot" aria-hidden />
-          {snap.micMuted ? "Voice muted" : "Voice on"}
+          {snap.micMuted ? "Voice muted" : "Mute my voice"}
         </button>
         <button
           type="button"
-          className="btn stop-all"
-          onClick={() => api.stopAll()}
-        >
-          Stop all
-        </button>
-        <button
-          type="button"
-          className="btn quiet"
+          className="btn"
           onClick={() => setSettingsOpen(true)}
         >
           Settings
@@ -419,37 +417,65 @@ export function App() {
           </div>
         ) : visible.length === 0 ? (
           <p className="empty-text">
-            {favoritesOnly && !query
-              ? "No favorites yet. Right-click a sound to add it."
-              : `No sound matches “${query}”.`}
+            {filter === "favorites" && !query
+              ? "No favorites yet. Open a sound with Edit to add it."
+              : query
+                ? `No sound matches “${query}”.`
+                : filter === "mine"
+                  ? "None of your own yet. Drop audio files onto this window."
+                  : "Nothing here yet."}
           </p>
         ) : (
-          <div className="grid">
-            {visible.map((s) => (
-              <Pad
-                key={s.key}
-                sound={s}
-                progress={playing[s.key]}
-                combo={settings.hotkeys[s.key] ?? null}
-                favorite={settings.favorites.includes(s.key)}
-                onPlay={() => api.play(s.key)}
-                onMenu={(x, y) => setMenu({ sound: s, x, y })}
-              />
-            ))}
+          <div className="list">
+            {visible.map((s) => {
+              const open = editing === s.key;
+              return (
+                <Fragment key={s.key}>
+                  <SoundRow
+                    sound={s}
+                    progress={playing[s.key]}
+                    combo={settings.hotkeys[s.key] ?? null}
+                    owner={isMine(s) ? "You" : "Group"}
+                    favorite={settings.favorites.includes(s.key)}
+                    open={open}
+                    onPlay={() => api.play(s.key)}
+                    onEdit={() => setEditing(open ? null : s.key)}
+                  />
+                  {open && editor(s)}
+                </Fragment>
+              );
+            })}
           </div>
+        )}
+        {!empty && (
+          <p className="drop-hint">
+            Drop audio files onto this window to add sounds.
+          </p>
         )}
       </main>
 
-      <Meters />
+      <footer className="bottombar">
+        <span className="status" role="status">
+          {nowPlaying ? (
+            <>
+              <span className="status-dot" aria-hidden />
+              Playing: {nowPlaying}
+            </>
+          ) : (
+            "Nothing playing"
+          )}
+        </span>
+        <Meters />
+        <button
+          type="button"
+          className="btn stop-all"
+          onClick={() => api.stopAll()}
+        >
+          Stop all
+          {settings.stopAllHotkey && <Keycaps combo={settings.stopAllHotkey} />}
+        </button>
+      </footer>
 
-      {menu && (
-        <Menu
-          x={menu.x}
-          y={menu.y}
-          items={menuItems(menu.sound)}
-          onClose={() => setMenu(null)}
-        />
-      )}
       {settingsOpen && (
         <SettingsDrawer
           snap={snap}

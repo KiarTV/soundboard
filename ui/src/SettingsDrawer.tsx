@@ -8,7 +8,7 @@ import {
 } from "./api";
 import { AccountSection } from "./AccountSection";
 import type { Account } from "./account";
-import { Keycaps } from "./Pad";
+import { Keycaps } from "./SoundRow";
 
 const VOLUMES: [VolumeKey, string][] = [
   ["mic", "My voice in the call"],

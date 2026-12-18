@@ -80,7 +80,7 @@ export function Meters() {
   }, []);
 
   return (
-    <footer className="meters">
+    <div className="meters">
       <Meter label="Sounds" b={shown[0]} />
       <Meter label="Voice" b={shown[1]} />
       <span />
@@ -91,7 +91,7 @@ export function Meters() {
           </span>
         ))}
       </div>
-    </footer>
+    </div>
   );
 }
 
