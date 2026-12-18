@@ -26,3 +26,15 @@ describe("meter ballistics", () => {
     expect(toDb(1)).toBe(0);
   });
 });
+
+describe("volume slider curve", () => {
+  it("round-trips the common values and keeps the ends", async () => {
+    const { sliderOf, percentOf } = await import("./SettingsDrawer");
+    for (const p of [0, 50, 100, 200, 1000, 5000])
+      expect(Math.abs(percentOf(sliderOf(p / 100)) - p)).toBeLessThanOrEqual(
+        p / 50,
+      );
+    expect(sliderOf(1)).toBeGreaterThan(200);
+    expect(sliderOf(50)).toBe(1000);
+  });
+});

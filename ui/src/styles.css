@@ -815,7 +815,39 @@ kbd {
 }
 
 .field.slider input {
-  accent-color: var(--accent);
+  appearance: none;
+  height: 18px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.field.slider input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--accent) var(--fill),
+    var(--hover) var(--fill)
+  );
+}
+
+.field.slider input::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--text);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.6);
+}
+
+.field.slider input:focus-visible {
+  outline: none;
+}
+
+.field.slider input:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgb(61 139 255 / 0.35);
 }
 
 .field.slider output {

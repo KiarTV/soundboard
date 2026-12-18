@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from "react";
 import {
   api,
   type PlayMode,
@@ -15,6 +21,15 @@ const VOLUMES: [VolumeKey, string][] = [
   ["soundsToMic", "Sounds in the call"],
   ["monitor", "Sounds on my headset"],
 ];
+
+// Volume goes to 5000%, so the slider is cubed: 100% sits near a quarter of the track and the
+// usual range gets most of it.
+const MAX_PERCENT = 5000;
+const TRACK = 1000;
+export const sliderOf = (gain: number) =>
+  Math.round(Math.cbrt((gain * 100) / MAX_PERCENT) * TRACK);
+export const percentOf = (pos: number) =>
+  Math.round(MAX_PERCENT * (pos / TRACK) ** 3);
 
 const MODES: [PlayMode, string][] = [
   ["restart", "Start it again"],
@@ -43,7 +58,6 @@ export function SettingsDrawer({
   const [mic, setMic] = useState(activeDevices.mic ?? "");
   const [cable, setCable] = useState(activeDevices.cable ?? "");
   const [monitor, setMonitor] = useState(activeDevices.monitor ?? "");
-  const [volumes, setVolumes] = useState(settings.volumes);
   const [restarting, setRestarting] = useState(false);
   const panel = useRef<HTMLElement>(null);
 
@@ -63,8 +77,10 @@ export function SettingsDrawer({
     setRestarting(false);
   }
 
+  // Written straight into the app's snapshot, so the drawer shows it again when reopened.
   function changeVolume(which: VolumeKey, percent: number) {
-    setVolumes((v) => ({ ...v, [which]: percent / 100 }));
+    const volumes = { ...settings.volumes, [which]: percent / 100 };
+    onSnap({ ...snap, settings: { ...settings, volumes } });
     api.setVolume(which, percent / 100);
   }
 
@@ -166,12 +182,21 @@ export function SettingsDrawer({
               <input
                 type="range"
                 min={0}
-                max={5000}
-                step={5}
-                value={Math.round(volumes[which] * 100)}
-                onChange={(e) => changeVolume(which, Number(e.target.value))}
+                max={TRACK}
+                value={sliderOf(settings.volumes[which])}
+                style={
+                  {
+                    "--fill": `${sliderOf(settings.volumes[which]) / 10}%`,
+                  } as CSSProperties
+                }
+                aria-valuetext={`${Math.round(settings.volumes[which] * 100)}%`}
+                onChange={(e) =>
+                  changeVolume(which, percentOf(Number(e.target.value)))
+                }
+                onDoubleClick={() => changeVolume(which, 100)}
+                title="Double-click for 100%"
               />
-              <output>{Math.round(volumes[which] * 100)}%</output>
+              <output>{Math.round(settings.volumes[which] * 100)}%</output>
             </label>
           ))}
         </section>
