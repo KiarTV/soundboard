@@ -13,22 +13,39 @@ function SignIn() {
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Seconds until Supabase allows another code (its default limit is one per 60 s).
+  const [wait, setWait] = useState(0);
 
-  async function submit() {
+  useEffect(() => {
+    if (wait <= 0) return;
+    const t = setTimeout(() => setWait(wait - 1), 1000);
+    return () => clearTimeout(t);
+  }, [wait]);
+
+  async function send() {
     setBusy(true);
     setError(null);
-    const address = email.trim();
     // New addresses get an account on the first code; there is no password.
-    const { error } = sent
-      ? await supabase.auth.verifyOtp({
-          email: address,
-          token: code.trim(),
-          type: "email",
-        })
-      : await supabase.auth.signInWithOtp({ email: address });
+    const { error } = await supabase.auth.signInWithOtp({
+      email: email.trim(),
+    });
+    setBusy(false);
+    if (error) return setError(error.message);
+    setSent(true);
+    setCode("");
+    setWait(60);
+  }
+
+  async function verify() {
+    setBusy(true);
+    setError(null);
+    const { error } = await supabase.auth.verifyOtp({
+      email: email.trim(),
+      token: code.trim(),
+      type: "email",
+    });
     setBusy(false);
     if (error) setError(error.message);
-    else if (!sent) setSent(true);
   }
 
   return (
@@ -42,7 +59,8 @@ function SignIn() {
         className="sign-in"
         onSubmit={(e) => {
           e.preventDefault();
-          submit();
+          if (sent) verify();
+          else send();
         }}
       >
         <label className="field">
@@ -56,6 +74,12 @@ function SignIn() {
             onChange={(e) => setEmail(e.target.value)}
           />
         </label>
+        {sent && (
+          <p className="muted">
+            We sent a code to {email.trim()}. Not there after a minute? Check
+            your spam folder.
+          </p>
+        )}
         {sent && (
           <label className="field">
             Code from the email
@@ -74,6 +98,16 @@ function SignIn() {
           <button type="submit" className="btn primary" disabled={busy}>
             {busy ? "One moment…" : sent ? "Sign in" : "Send code"}
           </button>
+          {sent && (
+            <button
+              type="button"
+              className="btn"
+              disabled={busy || wait > 0}
+              onClick={send}
+            >
+              {wait > 0 ? `Send again in ${wait} s` : "Send again"}
+            </button>
+          )}
           {sent && (
             <button
               type="button"
