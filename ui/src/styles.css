@@ -937,6 +937,48 @@ kbd {
   box-shadow: 0 0 0 4px rgb(61 139 255 / 0.35);
 }
 
+/* Tick centres line up with the thumb centre (14px thumb). */
+.slider-ticks {
+  position: relative;
+  height: 14px;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.slider-ticks span {
+  position: absolute;
+  top: 4px;
+  left: calc(7px + var(--at) * (100% - 14px));
+  translate: -50%;
+}
+
+.slider-ticks span::before {
+  content: "";
+  position: absolute;
+  top: -4px;
+  left: 50%;
+  width: 1px;
+  height: 3px;
+  background: var(--muted);
+}
+
+.slider-ticks span:first-child {
+  translate: -7px;
+}
+
+.slider-ticks span:first-child::before {
+  left: 7px;
+}
+
+.slider-ticks span:last-child {
+  translate: calc(-100% + 7px);
+}
+
+.slider-ticks span:last-child::before {
+  left: calc(100% - 7px);
+}
+
 .field.slider output {
   min-width: 5ch;
   text-align: right;

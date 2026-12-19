@@ -79,14 +79,20 @@ impl Settings {
         let Ok(text) = std::fs::read_to_string(path) else {
             return Self::default();
         };
-        serde_json::from_str(&text).unwrap_or_else(|e| {
+        let mut s: Self = serde_json::from_str(&text).unwrap_or_else(|e| {
             tracing::warn!(
                 "{} is not valid ({e}); kept it as settings.json.bad",
                 path.display()
             );
             let _ = std::fs::rename(path, path.with_extension("json.bad"));
             Self::default()
-        })
+        });
+        // Older versions saved up to 5000%.
+        let v = &mut s.volumes;
+        for x in [&mut v.mic, &mut v.sounds_to_mic, &mut v.monitor] {
+            *x = x.clamp(0.0, audio::MAX_VOLUME);
+        }
+        s
     }
 
     /// Writes a temp file and renames it, so a crash mid-write never leaves half a file.
@@ -117,6 +123,14 @@ mod tests {
 
         std::fs::write(&path, "{ not json").expect("write");
         assert_eq!(Settings::load_from(&path), Settings::default());
+
+        std::fs::write(
+            &path,
+            r#"{"volumes":{"mic":50,"soundsToMic":3,"monitor":0.5}}"#,
+        )
+        .expect("write");
+        let v = Settings::load_from(&path).volumes;
+        assert_eq!((v.mic, v.sounds_to_mic), (audio::MAX_VOLUME, 3.0));
         assert!(path.with_extension("json.bad").exists());
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }

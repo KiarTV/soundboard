@@ -40,7 +40,7 @@ to every member's board, with sharing approved by the admin. Not a public sound 
 
 - Board of pads (about 30 sounds per person), search, favorites, per-sound global hotkeys,
   Stop all, Mute my voice, push-to-talk key for games.
-- Volumes for voice, sounds into the call, and the headset monitor (0 to 5000%); play modes
+- Volumes for voice, sounds into the call, and the headset monitor (0 to 1000%); play modes
   restart, overlap, stop.
 - Level meters for sounds and voice (OBS mixer style).
 - Without an account: local sounds only. Email + 6-digit code sign-in: the shared library.

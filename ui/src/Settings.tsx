@@ -30,14 +30,20 @@ const VOLUMES: [VolumeKey, string][] = [
   ["monitor", "Sounds on my headset"],
 ];
 
-// Volume goes to 5000%, so the slider is cubed: 100% sits near a quarter of the track and the
-// usual range gets most of it.
-const MAX_PERCENT = 5000;
+// Volume goes to 1000% (louder only distorts, see MAX_VOLUME). The first half of the slider is
+// 0-100% in even steps, the second half 100-1000% in equal ratios (x2 always takes the same
+// distance). The slider snaps to the labelled ticks.
 const TRACK = 1000;
+const HALF = TRACK / 2;
 export const sliderOf = (gain: number) =>
-  Math.round(Math.cbrt((gain * 100) / MAX_PERCENT) * TRACK);
+  Math.round(gain <= 1 ? gain * HALF : HALF * (1 + Math.log10(gain)));
 export const percentOf = (pos: number) =>
-  Math.round(MAX_PERCENT * (pos / TRACK) ** 3);
+  Math.round(pos <= HALF ? (pos / HALF) * 100 : 100 * 10 ** (pos / HALF - 1));
+const TICKS = [0, 25, 50, 75, 100, 200, 500, 1000];
+const SNAP = 12;
+const snapped = (pos: number) =>
+  TICKS.find((t) => Math.abs(sliderOf(t / 100) - pos) <= SNAP) ??
+  percentOf(pos);
 
 const MODES: [PlayMode, string][] = [
   ["restart", "Start it again"],
@@ -197,11 +203,23 @@ export function Settings({
                 style={{ "--fill": `${pos / 10}%` } as CSSProperties}
                 aria-valuetext={`${percent}%`}
                 onChange={(e) =>
-                  changeVolume(which, percentOf(Number(e.target.value)))
+                  changeVolume(which, snapped(Number(e.target.value)))
                 }
                 onDoubleClick={() => changeVolume(which, 100)}
               />
               <output>{percent}%</output>
+              <div className="slider-ticks" aria-hidden>
+                {TICKS.map((t) => (
+                  <span
+                    key={t}
+                    style={
+                      { "--at": sliderOf(t / 100) / TRACK } as CSSProperties
+                    }
+                  >
+                    {t}%
+                  </span>
+                ))}
+              </div>
             </label>
           );
         })}
