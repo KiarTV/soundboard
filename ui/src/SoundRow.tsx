@@ -5,8 +5,18 @@ import {
   type MouseEvent,
 } from "react";
 import type { Sound } from "./api";
-import { Pencil, Play, Square, X } from "lucide-react";
+import { Pencil, Play, Square, Users, X } from "lucide-react";
 import { comboKeys } from "./keys";
+
+/** Who has a sound: only this user (one of their files), everyone because this user shared
+ * it, or everyone because a friend did. */
+export type ShareStatus = "local" | "yours" | "friend";
+/** [in the row, in full]. */
+const STATUS: Record<ShareStatus, [string, string]> = {
+  local: ["Not shared", "Not shared"],
+  yours: ["Shared", "Shared by you"],
+  friend: ["Friend", "Shared by a friend"],
+};
 
 export function Keycaps({ combo }: { combo: string }) {
   return (
@@ -27,7 +37,7 @@ type RowProps = {
   /** 0..1 while playing. */
   progress: number | undefined;
   combo: string | null;
-  owner: string;
+  status: ShareStatus;
   favorite: boolean;
   open: boolean;
   onPlay: () => void;
@@ -39,7 +49,7 @@ export function SoundRow({
   sound,
   progress,
   combo,
-  owner,
+  status,
   favorite,
   open,
   onPlay,
@@ -66,7 +76,7 @@ export function SoundRow({
         type="button"
         className="row-play"
         onClick={onPlay}
-        aria-label={`Play ${sound.name}${combo ? `, hotkey ${comboKeys(combo).join(" ")}` : ""}${playing ? ", playing" : ""}`}
+        aria-label={`Play ${sound.name}, ${STATUS[status][1].toLowerCase()}${combo ? `, hotkey ${comboKeys(combo).join(" ")}` : ""}${playing ? ", playing" : ""}`}
       >
         <span className="row-icon">
           {playing ? (
@@ -79,7 +89,14 @@ export function SoundRow({
           {sound.name}
           {favorite && <span className="row-fav"> ★</span>}
         </span>
-        <span className="row-meta">{owner}</span>
+        <span
+          className="row-meta row-status"
+          data-status={status}
+          title={STATUS[status][1]}
+        >
+          {status !== "local" && <Users size={12} aria-hidden />}
+          {STATUS[status][0]}
+        </span>
         <span className="row-meta num">{seconds(sound.durationMs)}</span>
         {combo ? (
           <Keycaps combo={combo} />
@@ -102,7 +119,7 @@ export function SoundRow({
 
 type EditorProps = {
   sound: Sound;
-  owner: string;
+  status: ShareStatus;
   combo: string | null;
   favorite: boolean;
   canRename: boolean;
@@ -119,6 +136,8 @@ type EditorProps = {
   onTrim: () => void;
   /** Shares the part that plays; settles once shared or failed. */
   onShare: () => Promise<void>;
+  /** Takes the user's shared sound off the friends' boards; it stays on this one. */
+  onStopSharing: () => Promise<void>;
   onDelete: () => void;
   onClose: () => void;
 };
@@ -127,14 +146,14 @@ type EditorProps = {
 export function SoundEditor(p: EditorProps) {
   // App keys the editor by sound and name, so a rename elsewhere resets this field.
   const [name, setName] = useState(p.sound.name);
-  // Delete asks once more on the button itself instead of a popup.
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [sharing, setSharing] = useState(false);
-  // Share shares what plays: one of the user's files, or a group sound they trimmed (as a
-  // new sound). An untrimmed group sound has nothing new to share.
+  // Delete and Stop sharing ask once more on the button itself instead of a popup.
+  const [confirm, setConfirm] = useState<"delete" | "unshare" | null>(null);
+  const [busy, setBusy] = useState<"share" | "unshare" | null>(null);
+  // Share shares what plays: one of the user's files, or a shared sound they trimmed (as a
+  // new sound). An untrimmed shared sound has nothing new to share.
   const shareLabel = !p.canShare
     ? null
-    : p.sound.local
+    : p.status === "local"
       ? "Share with the group"
       : p.trimmed
         ? "Share as a new sound"
@@ -156,18 +175,18 @@ export function SoundEditor(p: EditorProps) {
     else setName(p.sound.name);
   }
 
+  function run(what: "share" | "unshare", action: () => Promise<void>) {
+    setBusy(what);
+    action().finally(() => setBusy(null));
+  }
+
   return (
     <section className="editor" aria-label={`Edit ${p.sound.name}`}>
       <div className="editor-head">
         <div>
           <h2>{p.sound.name}</h2>
           <span className="muted">
-            {p.sound.local
-              ? "Only on this PC"
-              : p.owner === "You"
-                ? "Shared by you"
-                : "Shared by the group"}{" "}
-            · {seconds(p.sound.durationMs)}
+            {STATUS[p.status][1]} · {seconds(p.sound.durationMs)}
             {p.trimmed && " (trimmed)"}
           </span>
         </div>
@@ -232,13 +251,13 @@ export function SoundEditor(p: EditorProps) {
         {p.deleteLabel && (
           <button
             type="button"
-            className={confirmDelete ? "btn danger" : "btn"}
+            className={confirm === "delete" ? "btn danger" : "btn"}
             onClick={() =>
-              confirmDelete ? p.onDelete() : setConfirmDelete(true)
+              confirm === "delete" ? p.onDelete() : setConfirm("delete")
             }
-            onBlur={() => setConfirmDelete(false)}
+            onBlur={() => setConfirm(null)}
           >
-            {confirmDelete
+            {confirm === "delete"
               ? p.sound.local
                 ? "Click again to delete"
                 : "Click again: deletes it for everyone"
@@ -246,22 +265,38 @@ export function SoundEditor(p: EditorProps) {
           </button>
         )}
         <span className="spacer" />
+        {p.status === "yours" && (
+          <button
+            type="button"
+            className={confirm === "unshare" ? "btn danger" : "btn"}
+            disabled={busy !== null}
+            onClick={() =>
+              confirm === "unshare"
+                ? run("unshare", p.onStopSharing)
+                : setConfirm("unshare")
+            }
+            onBlur={() => setConfirm(null)}
+          >
+            {busy === "unshare"
+              ? "Unsharing…"
+              : confirm === "unshare"
+                ? "Click again: removes it from friends' boards"
+                : "Stop sharing"}
+          </button>
+        )}
         {shareLabel && (
           <button
             type="button"
-            className={p.sound.local ? "btn primary" : "btn"}
-            disabled={sharing}
+            className={p.status === "local" ? "btn primary" : "btn"}
+            disabled={busy !== null}
             title={
-              p.sound.local
+              p.status === "local"
                 ? undefined
-                : "Your trimmed part goes into the library as its own sound; the original stays."
+                : "Shares your trimmed part as a sound of its own; this one stays as it is."
             }
-            onClick={() => {
-              setSharing(true);
-              p.onShare().finally(() => setSharing(false));
-            }}
+            onClick={() => run("share", p.onShare)}
           >
-            {sharing ? "Sharing…" : shareLabel}
+            {busy === "share" ? "Sharing…" : shareLabel}
           </button>
         )}
       </div>

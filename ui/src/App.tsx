@@ -19,7 +19,7 @@ import {
 } from "./api";
 import { HotkeyDialog } from "./HotkeyDialog";
 import { Meters } from "./Meters";
-import { Keycaps, SoundEditor, SoundRow } from "./SoundRow";
+import { Keycaps, SoundEditor, SoundRow, type ShareStatus } from "./SoundRow";
 import { Settings as SettingsPage } from "./Settings";
 import { TrimDialog } from "./TrimDialog";
 import { SHARE_MAX_MS } from "./trim";
@@ -27,12 +27,12 @@ import { UpdateNotice } from "./UpdateNotice";
 import { useAccount } from "./account";
 import { remote, supabase, type LibraryRow } from "./supabase";
 
-type Filter = "all" | "favorites" | "mine" | "group";
+type Filter = "all" | "favorites" | "shared" | "local";
 const FILTERS: [Filter, string][] = [
   ["all", "All"],
   ["favorites", "Favorites"],
-  ["mine", "Mine"],
-  ["group", "Group"],
+  ["shared", "Shared"],
+  ["local", "Not shared"],
 ];
 type HotkeyEdit = { target: Target; label: string };
 
@@ -161,10 +161,15 @@ export function App() {
     };
   }, []);
 
-  /** The user's own: a local file, or a library sound they shared. */
-  const isMine = useCallback(
-    (s: Sound) =>
-      s.local || rows?.find((r) => r.id === s.key)?.uploader === userId,
+  /** Sharing is a sound's status on the one board, not a place: shared sounds are on every
+   * friend's board too, the user's own files only here. */
+  const statusOf = useCallback(
+    (s: Sound): ShareStatus =>
+      s.local
+        ? "local"
+        : rows?.find((r) => r.id === s.key)?.uploader === userId
+          ? "yours"
+          : "friend",
     [rows, userId],
   );
 
@@ -177,9 +182,9 @@ export function App() {
         (filter === "all" ||
           (filter === "favorites"
             ? snap.settings.favorites.includes(s.key)
-            : isMine(s) === (filter === "mine"))),
+            : s.local === (filter === "local"))),
     );
-  }, [snap, query, filter, isMine]);
+  }, [snap, query, filter]);
 
   if (!snap) return <div className="app" />;
   const { settings } = snap;
@@ -280,6 +285,19 @@ export function App() {
     if (err) setFileErrors([[sound.name, err]]);
   }
 
+  /** Takes one of the user's shared sounds off the friends' boards; it stays on this one. */
+  async function stopSharing(sound: Sound) {
+    try {
+      // The file comes onto this PC before the shared one goes, so a failed delete loses nothing.
+      const [key, next] = await api.unshareSound(sound.key);
+      setSnap(next);
+      setEditing((open) => (open === sound.key ? key : open));
+    } catch (e) {
+      return setFileErrors([[sound.name, String(e)]]);
+    }
+    await deleteSound(sound);
+  }
+
   /** A library sound's trim goes to the account (every PC); a local file's stays on this PC. */
   async function saveTrim(
     sound: Sound,
@@ -326,13 +344,13 @@ export function App() {
   function editor(sound: Sound) {
     const target: Target = { kind: "sound", key: sound.key };
     const combo = settings.hotkeys[sound.key] ?? null;
-    const own = isMine(sound);
-    const mayEdit = sound.local || isAdmin || own;
+    const status = statusOf(sound);
+    const mayEdit = status !== "friend" || isAdmin;
     return (
       <SoundEditor
         key={sound.key + sound.name}
         sound={sound}
-        owner={own ? "You" : "Group"}
+        status={status}
         combo={combo}
         favorite={settings.favorites.includes(sound.key)}
         canRename={mayEdit}
@@ -341,7 +359,7 @@ export function App() {
           sound.local
             ? "Delete from this PC"
             : mayEdit
-              ? "Delete from library"
+              ? "Delete for everyone"
               : null
         }
         onRename={(name) => rename(sound, name)}
@@ -352,6 +370,7 @@ export function App() {
         trimmed={sound.trim !== null}
         onTrim={() => setTrimming({ sound, mode: "trim" })}
         onShare={() => shareNow(sound)}
+        onStopSharing={() => stopSharing(sound)}
         onDelete={() => (sound.local ? deleteLocal(sound) : deleteSound(sound))}
         onClose={() => setEditing(null)}
       />
@@ -509,7 +528,7 @@ export function App() {
                 <p>
                   Drop MP3, WAV, OGG or FLAC files onto this window to add them.
                   {!account &&
-                    " Sign in with your email in Settings to get the shared sounds too."}
+                    " Sign in with your email in Settings to get your friends' sounds too."}
                 </p>
               </div>
             ) : visible.length === 0 ? (
@@ -518,9 +537,15 @@ export function App() {
                   ? "No favorites yet. Open a sound with Edit to add it."
                   : query
                     ? `No sound matches “${query}”.`
-                    : filter === "mine"
-                      ? "None of your own yet. Drop audio files onto this window."
-                      : "Nothing here yet."}
+                    : filter === "shared"
+                      ? !account
+                        ? "Sign in with your email in Settings to get your friends' sounds and share yours."
+                        : profile?.approved
+                          ? "Nothing shared yet. Open one of your sounds with Edit and choose Share with the group."
+                          : "Nothing shared yet."
+                      : filter === "local"
+                        ? "Every sound here is shared. Drop audio files onto this window to add more."
+                        : "Nothing here yet."}
               </p>
             ) : (
               <div className="list">
@@ -532,7 +557,7 @@ export function App() {
                         sound={s}
                         progress={playing[s.key]}
                         combo={settings.hotkeys[s.key] ?? null}
-                        owner={isMine(s) ? "You" : "Group"}
+                        status={statusOf(s)}
                         favorite={settings.favorites.includes(s.key)}
                         open={open}
                         onPlay={() => api.play(s.key)}

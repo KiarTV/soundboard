@@ -944,6 +944,63 @@ async fn share_sound(
     Ok((sound, snapshot))
 }
 
+/// Takes one of the user's shared sounds back as a file of their own on this PC; the UI then
+/// deletes the shared one. Hotkey, favorite and trim move with it. Returns its new key.
+#[tauri::command]
+fn unshare_sound(app: AppHandle, key: String) -> Result<(String, Snapshot), String> {
+    let entry = app
+        .state::<Shared>()
+        .lock()
+        .library
+        .iter()
+        .find(|l| l.id == key)
+        .cloned()
+        .ok_or("The sound is gone.")?;
+    let cached = library::cache_file(&entry);
+    let ext = cached.extension().and_then(|e| e.to_str()).unwrap_or("ogg");
+    let dir = settings::sounds_dir();
+    let local = free_file_name(&dir, &entry.name, ext);
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::copy(&cached, dir.join(&local)))
+        .map_err(|e| e.to_string())?;
+    {
+        let shared = app.state::<Shared>();
+        let mut b = shared.lock();
+        b.library.retain(|l| l.id != key);
+        // The account's trim becomes the file's; `move_key` carries it to the new key.
+        if let Some(trim) = entry.trim {
+            b.settings.trims.insert(key.clone(), trim);
+        }
+    }
+    move_key(&app, &key, &local);
+    reload_sounds(&app, Vec::new());
+    let snapshot = app.state::<Shared>().lock().snapshot();
+    Ok((local, snapshot))
+}
+
+/// A free file name in `dir` for a sound called `name`: characters Windows refuses dropped,
+/// " 2", " 3"… added while the name is taken.
+fn free_file_name(dir: &Path, name: &str, ext: &str) -> String {
+    let clean: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !r#"<>:"/\|?*"#.contains(*c))
+        .collect();
+    let base = match clean
+        .trim()
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+    {
+        "" => "Sound",
+        b => b,
+    };
+    let mut file = format!("{base}.{ext}");
+    let mut n = 2;
+    while dir.join(&file).exists() {
+        file = format!("{base} {n}.{ext}");
+        n += 1;
+    }
+    file
+}
+
 /// Moves a sound's hotkey, favorite and trim to its new key.
 fn move_key(app: &AppHandle, from: &str, to: &str) {
     {
@@ -1049,7 +1106,8 @@ pub fn run() {
             sound_waveform,
             preview_range,
             open_vb_cable,
-            share_sound
+            share_sound,
+            unshare_sound
         ])
         .build(tauri::generate_context!())
         .expect("error while building the Tauri app")
@@ -1065,7 +1123,21 @@ pub fn run() {
 mod tests {
     use std::sync::Arc;
 
-    use super::{clip_range, local_file_name, trimmed};
+    use super::{clip_range, free_file_name, local_file_name, trimmed};
+
+    #[test]
+    fn unshared_sounds_get_a_free_file_name() {
+        let dir = std::env::temp_dir().join(format!("soundboard-unshare-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(free_file_name(&dir, "Bruh: what?", "ogg"), "Bruh what.ogg");
+        std::fs::write(dir.join("Bruh what.ogg"), b"").unwrap();
+        assert_eq!(
+            free_file_name(&dir, "Bruh: what?", "ogg"),
+            "Bruh what 2.ogg"
+        );
+        assert_eq!(free_file_name(&dir, " ... ", "ogg"), "Sound.ogg");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn clip_ranges_stay_inside_the_sound() {

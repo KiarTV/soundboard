@@ -359,7 +359,7 @@ h3 {
   flex: 1;
   min-width: 0;
   display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) 40px 40px 150px;
+  grid-template-columns: 26px minmax(0, 1fr) 72px 40px 150px;
   align-items: center;
   gap: 12px;
   height: 42px;
@@ -411,6 +411,17 @@ h3 {
   color: var(--faint);
   font-size: 12.5px;
   white-space: nowrap;
+}
+
+.row-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* What the user shared reads a step brighter, so it is easy to spot. */
+.row-status[data-status="yours"] {
+  color: var(--muted);
 }
 
 .num {

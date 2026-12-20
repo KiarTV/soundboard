@@ -105,6 +105,9 @@ export const api = {
     invoke("preview_range", { key, startMs, endMs }),
   setTrim: (key: string, startMs: number, endMs: number) =>
     invoke<Snapshot>("set_trim", { key, startMs, endMs }),
+  /** Brings one of the user's shared sounds back as their own file; returns its new key. */
+  unshareSound: (key: string) =>
+    invoke<[string, Snapshot]>("unshare_sound", { key }),
   /** Returns the new library sound, already on the board. */
   shareSound: (
     remote: Remote,
