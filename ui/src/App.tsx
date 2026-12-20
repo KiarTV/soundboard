@@ -8,7 +8,16 @@ import {
 } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { Mic, MicOff, Search, Settings, Square } from "lucide-react";
+import { open as pickFiles } from "@tauri-apps/plugin-dialog";
+import {
+  Circle,
+  Mic,
+  MicOff,
+  Plus,
+  Search,
+  Settings,
+  Square,
+} from "lucide-react";
 import {
   api,
   hotkeyOf,
@@ -18,6 +27,7 @@ import {
   type Target,
 } from "./api";
 import { HotkeyDialog } from "./HotkeyDialog";
+import { RecordDialog } from "./RecordDialog";
 import { Meters } from "./Meters";
 import { Keycaps, SoundEditor, SoundRow, type ShareStatus } from "./SoundRow";
 import { Settings as SettingsPage } from "./Settings";
@@ -26,6 +36,21 @@ import { SHARE_MAX_MS } from "./trim";
 import { UpdateNotice } from "./UpdateNotice";
 import { useAccount } from "./account";
 import { remote, supabase, type LibraryRow } from "./supabase";
+
+/** What Add sound offers; the Rust side converts videos and M4A to WAV. */
+const IMPORTABLE = [
+  "mp3",
+  "wav",
+  "ogg",
+  "opus",
+  "flac",
+  "m4a",
+  "mp4",
+  "m4v",
+  "mov",
+  "mkv",
+  "webm",
+];
 
 type Filter = "all" | "favorites" | "shared" | "local";
 const FILTERS: [Filter, string][] = [
@@ -63,6 +88,7 @@ export function App() {
     mode: "trim" | "share";
   } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [recordOpen, setRecordOpen] = useState(false);
 
   useEffect(() => {
     api.snapshot().then(setSnap);
@@ -160,6 +186,14 @@ export function App() {
       stop.then((f) => f());
     };
   }, []);
+
+  async function addFiles() {
+    const paths = await pickFiles({
+      multiple: true,
+      filters: [{ name: "Sounds and videos", extensions: IMPORTABLE }],
+    });
+    if (paths?.length) setFileErrors(await api.addSounds(paths));
+  }
 
   /** Sharing is a sound's status on the one board, not a place: shared sounds are on every
    * friend's board too, the user's own files only here. */
@@ -520,16 +554,35 @@ export function App() {
           )}
 
           <main className="board">
+            <div className="add-bar">
+              <button type="button" className="btn" onClick={addFiles}>
+                <Plus size={15} />
+                Add sound
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setRecordOpen(true)}
+              >
+                <Circle size={11} fill="currentColor" strokeWidth={0} />
+                Record
+              </button>
+              <span>
+                Add audio or video files, or record a sound while it plays in
+                your browser. Dropping files onto the window works too.
+              </span>
+            </div>
             {syncing && empty ? (
               <p className="empty-text">Loading sounds…</p>
             ) : empty ? (
               <div className="empty">
                 <h1>No sounds yet</h1>
-                <p>
-                  Drop MP3, WAV, OGG or FLAC files onto this window to add them.
-                  {!account &&
-                    " Sign in with your email in Settings to get your friends' sounds too."}
-                </p>
+                {!account && (
+                  <p>
+                    Sign in with your email in Settings to get your friends'
+                    sounds too.
+                  </p>
+                )}
               </div>
             ) : visible.length === 0 ? (
               <p className="empty-text">
@@ -544,7 +597,7 @@ export function App() {
                           ? "Nothing shared yet. Open one of your sounds with Edit and choose Share with the group."
                           : "Nothing shared yet."
                       : filter === "local"
-                        ? "Every sound here is shared. Drop audio files onto this window to add more."
+                        ? "Every sound here is shared. Add a sound or record one to have your own."
                         : "Nothing here yet."}
               </p>
             ) : (
@@ -568,11 +621,6 @@ export function App() {
                   );
                 })}
               </div>
-            )}
-            {!empty && (
-              <p className="drop-hint">
-                Drop audio files onto this window to add sounds.
-              </p>
             )}
           </main>
         </>
@@ -610,6 +658,18 @@ export function App() {
           }
           onShare={(startMs, endMs) => share(trimming.sound, startMs, endMs)}
           onClose={() => setTrimming(null)}
+        />
+      )}
+      {recordOpen && (
+        <RecordDialog
+          devices={snap.devices}
+          onDone={(key, next) => {
+            setSnap(next);
+            setRecordOpen(false);
+            const sound = next.sounds.find((s) => s.key === key);
+            if (sound) setTrimming({ sound, mode: "trim" });
+          }}
+          onClose={() => setRecordOpen(false)}
         />
       )}
       {hotkeyEdit && (

@@ -99,6 +99,12 @@ export const api = {
   renameLocalSound: (key: string, name: string) =>
     invoke<Snapshot>("rename_local_sound", { key, name }),
   openVbCable: () => invoke("open_vb_cable"),
+  /** Records what plays on an output device until stopRecording. */
+  startRecording: (device: string) => invoke("start_recording", { device }),
+  recordingLevel: () => invoke<number>("recording_level"),
+  /** With keep, saves the recording as the user's own sound and returns its key. */
+  stopRecording: (keep: boolean) =>
+    invoke<[string, Snapshot] | null>("stop_recording", { keep }),
   soundWaveform: (key: string) =>
     invoke<{ durationMs: number; peaks: number[] }>("sound_waveform", { key }),
   previewRange: (key: string, startMs: number, endMs: number) =>

@@ -5,14 +5,17 @@ mod devices;
 mod encode;
 mod engine;
 mod mixer;
+mod record;
 mod sound;
 
 pub use devices::{DeviceInfo, list_devices};
 pub use encode::{
     OPUS_RATE, PLAY_LUFS, TARGET_LUFS, apply_gain, encode_ogg_opus, level, loudness_gain_db,
+    wav_bytes,
 };
 pub use engine::{Engine, EngineConfig, MAX_VOLUME, Volume};
 pub use mixer::PlayMode;
+pub use record::Recorder;
 pub use sound::decode;
 
 #[derive(Debug, thiserror::Error)]

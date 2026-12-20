@@ -711,8 +711,14 @@ async fn add_sounds(app: AppHandle, paths: Vec<String>) -> Vec<(String, String)>
             .file_name()
             .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
         let target = dir.join(&name);
-        let result = if library::audio_ext(file).is_none() {
-            Err("Only MP3, WAV, OGG and FLAC files work.".to_string())
+        let ext = file
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let result = if CONVERTED.contains(&ext.as_str()) {
+            import_converted(file, &dir).map(drop)
+        } else if library::audio_ext(file).is_none() {
+            Err("Only audio files (MP3, WAV, OGG, FLAC, M4A) and videos (MP4, MKV, WEBM, MOV) work.".to_string())
         } else if target.exists() {
             Err("A sound with this file name is already on the board.".into())
         } else {
@@ -728,6 +734,78 @@ async fn add_sounds(app: AppHandle, paths: Vec<String>) -> Vec<(String, String)>
     reload_sounds(&app, Vec::new());
     emit_snapshot(&app);
     failed
+}
+
+/// Files whose sound is kept as a WAV: videos, and audio formats the board doesn't store.
+const CONVERTED: [&str; 6] = ["mp4", "m4a", "m4v", "mov", "mkv", "webm"];
+
+/// Saves the sound of a video (or M4A) as one of the user's own sounds; returns its key.
+fn import_converted(file: &Path, dir: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
+    let samples = audio::decode(bytes, FALLBACK_RATE, LOCAL_MAX_SECS).map_err(|e| match e {
+        audio::Error::TooLong(_) => {
+            "Longer than 5 minutes: play it and use Record to take the part you want.".to_string()
+        }
+        e => e.to_string(),
+    })?;
+    let name = file
+        .file_stem()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    save_wav(dir, &name, &samples, FALLBACK_RATE)
+}
+
+/// Writes `samples` as a new WAV sound in `dir` under a free name; returns its key.
+fn save_wav(dir: &Path, name: &str, samples: &[f32], rate: u32) -> Result<String, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let file = free_file_name(dir, name, "wav");
+    std::fs::write(dir.join(&file), audio::wav_bytes(samples, rate)).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+/// The recording that runs, if any (what an output device plays, see `audio::Recorder`).
+#[derive(Default)]
+struct Recording(Mutex<Option<audio::Recorder>>);
+
+impl Recording {
+    fn lock(&self) -> MutexGuard<'_, Option<audio::Recorder>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Starts recording what plays on the output device `device` (replacing a running recording).
+#[tauri::command]
+async fn start_recording(rec: State<'_, Recording>, device: String) -> Result<(), String> {
+    rec.lock().take();
+    let started = audio::Recorder::start(&device, LOCAL_MAX_SECS).map_err(|e| e.to_string())?;
+    *rec.lock() = Some(started);
+    Ok(())
+}
+
+/// Peak level of what is being recorded right now, 0..1.
+#[tauri::command]
+fn recording_level(rec: State<Recording>) -> f32 {
+    rec.lock().as_ref().map_or(0.0, audio::Recorder::level)
+}
+
+/// Stops recording. With `keep`, saves it as one of the user's own sounds and returns its key.
+#[tauri::command]
+async fn stop_recording(app: AppHandle, keep: bool) -> Result<Option<(String, Snapshot)>, String> {
+    let Some(rec) = app.state::<Recording>().lock().take() else {
+        return Ok(None);
+    };
+    if !keep {
+        return Ok(None);
+    }
+    let rate = rec.rate();
+    let samples = rec.finish();
+    if samples.is_empty() {
+        return Err("Nothing played on this device. Play the sound there, or pick the device your browser plays on.".into());
+    }
+    let key = save_wav(&settings::sounds_dir(), "Recording", &samples, rate)?;
+    reload_sounds(&app, Vec::new());
+    let snapshot = app.state::<Shared>().lock().snapshot();
+    Ok(Some((key, snapshot)))
 }
 
 /// The file behind one of the user's own sounds. The key must be a loaded local sound, so the
@@ -1068,9 +1146,11 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
         .manage(Shared(Mutex::new(Board::new(Settings::load()))))
         .manage(Registered::default())
         .manage(HotkeyGate::default())
+        .manage(Recording::default())
         .setup(|app| {
             let shortcuts = tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(on_hotkey)
@@ -1111,7 +1191,10 @@ pub fn run() {
             preview_range,
             open_vb_cable,
             share_sound,
-            unshare_sound
+            unshare_sound,
+            start_recording,
+            recording_level,
+            stop_recording
         ])
         .build(tauri::generate_context!())
         .expect("error while building the Tauri app")
@@ -1125,9 +1208,12 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::Arc;
 
-    use super::{clip_range, free_file_name, local_file_name, trimmed};
+    use super::{
+        FALLBACK_RATE, clip_range, free_file_name, import_converted, local_file_name, trimmed,
+    };
 
     #[test]
     fn unshared_sounds_get_a_free_file_name() {
@@ -1140,6 +1226,22 @@ mod tests {
             "Bruh what 2.ogg"
         );
         assert_eq!(free_file_name(&dir, " ... ", "ogg"), "Sound.ogg");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn videos_become_wav_sounds() {
+        let dir = std::env::temp_dir().join(format!("soundboard-video-{}", std::process::id()));
+        let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/test-video.mp4");
+        assert_eq!(import_converted(&video, &dir), Ok("test-video.wav".into()));
+        assert_eq!(
+            import_converted(&video, &dir),
+            Ok("test-video 2.wav".into())
+        );
+        let wav = std::fs::read(dir.join("test-video.wav")).unwrap();
+        let samples = audio::decode(wav, FALLBACK_RATE, 20).unwrap();
+        // The fixture: the 0.8 s test sound in AAC, which adds a little padding.
+        assert!((0.8..0.9).contains(&(samples.len() as f64 / f64::from(FALLBACK_RATE))));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

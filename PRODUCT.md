@@ -33,8 +33,9 @@ to every member's board, with sharing approved by the admin. Not a public sound 
   the virtual mic.
 - Fullscreen games in front; the app window behind. Global hotkeys and an optional game
   push-to-talk key held while sounds play.
-- Sounds come from Discord soundboard downloads (Opus .ogg), MP3/WAV/FLAC files dropped onto
-  the window, and the shared library.
+- Sounds come from Discord soundboard downloads (Opus .ogg), audio and video files (dropped
+  or picked with Add sound), recordings of whatever plays on an output device (a sound in the
+  browser), and the shared library.
 
 ## Capabilities and Constraints
 

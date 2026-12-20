@@ -112,9 +112,36 @@ pub fn encode_ogg_opus(samples: &[f32]) -> Result<Vec<u8>, Error> {
     Ok(w.into_inner())
 }
 
+/// A 16-bit mono WAV file of `samples`: how recordings and the sound of videos are kept.
+pub fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
+    let data = samples.len() as u32 * 2;
+    let mut w = Vec::with_capacity(44 + data as usize);
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    // chunk size 16, PCM, 1 channel, rate, bytes per second, block align 2, 16 bits
+    for v in [16, 1 | (1 << 16), rate, rate * 2, 2 | (16 << 16)] {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&data.to_le_bytes());
+    for s in samples {
+        w.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    w
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wav_files_decode_back() {
+        let s = sine(0.5, 0.5);
+        let back = crate::decode(wav_bytes(&s, OPUS_RATE), OPUS_RATE, 20).expect("decode");
+        assert_eq!(back.len(), s.len());
+        assert!(s.iter().zip(back.iter()).all(|(a, b)| (a - b).abs() < 1e-3));
+    }
 
     fn sine(amplitude: f32, secs: f32) -> Vec<f32> {
         let n = (OPUS_RATE as f32 * secs) as usize;

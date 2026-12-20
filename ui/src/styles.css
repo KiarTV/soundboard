@@ -528,8 +528,15 @@ h3 {
   color: var(--text);
 }
 
-.drop-hint {
-  margin: 14px 8px 0;
+.add-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.add-bar span {
+  margin-left: 6px;
   color: var(--faint);
   font-size: 12.5px;
 }
@@ -1315,4 +1322,9 @@ kbd {
   width: 1px;
   height: 4px;
   background: var(--text);
+}
+
+.dialog .field,
+.record-level {
+  margin-top: 16px;
 }
