@@ -94,18 +94,29 @@ export function App() {
       };
     }
     async function sync() {
-      const { data, error } = await supabase
-        .from("sounds")
-        .select("id, name, storage_path, uploader");
+      const [{ data, error }, trims] = await Promise.all([
+        supabase.from("sounds").select("id, name, storage_path, uploader"),
+        supabase.from("trims").select("sound_id, start_ms, end_ms"),
+      ]);
       if (!alive) return;
-      if (error)
-        return setLibraryError(`Could not load the library: ${error.message}`);
+      const failed = error ?? trims.error;
+      if (failed || !data)
+        return setLibraryError(
+          `Could not load the library: ${failed?.message}`,
+        );
       setLibraryError(null);
       setRows(data);
+      const trimOf = new Map(
+        (trims.data ?? []).map((t) => [
+          t.sound_id,
+          [t.start_ms, t.end_ms] as [number, number],
+        ]),
+      );
       const sounds = data.map((r) => ({
         id: r.id,
         name: r.name,
         storagePath: r.storage_path,
+        trim: trimOf.get(r.id) ?? null,
       }));
       const session = sessionRef.current;
       if (!session) return;
@@ -118,6 +129,12 @@ export function App() {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "sounds" },
+        sync,
+      )
+      // The user's trims, also when changed on another PC.
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "trims" },
         sync,
       )
       .subscribe();
@@ -208,6 +225,7 @@ export function App() {
 
   async function share(
     sound: Sound,
+    name: string,
     startMs: number,
     endMs: number,
   ): Promise<string | null> {
@@ -219,6 +237,7 @@ export function App() {
           remote(account.session),
           account.session.user.id,
           sound.key,
+          name,
           startMs,
           endMs,
         ),
@@ -228,6 +247,33 @@ export function App() {
       return String(e);
     } finally {
       setSharing((n) => n - 1);
+    }
+  }
+
+  /** A library sound's trim goes to the account (every PC); a local file's stays on this PC. */
+  async function saveTrim(
+    sound: Sound,
+    startMs: number,
+    endMs: number,
+    whole: boolean,
+  ): Promise<string | null> {
+    try {
+      if (!sound.local && userId) {
+        const trims = supabase.from("trims");
+        const { error } = whole
+          ? await trims.delete().eq("sound_id", sound.key)
+          : await trims.upsert({
+              user_id: userId,
+              sound_id: sound.key,
+              start_ms: startMs,
+              end_ms: endMs,
+            });
+        if (error) return `Could not save the trim: ${error.message}`;
+      }
+      setSnap(await api.setTrim(sound.key, startMs, endMs));
+      return null;
+    } catch (e) {
+      return String(e);
     }
   }
 
@@ -260,7 +306,7 @@ export function App() {
         combo={combo}
         favorite={settings.favorites.includes(sound.key)}
         canRename={mayEdit}
-        canShare={sound.local && !!profile?.approved}
+        canShare={!!profile?.approved}
         deleteLabel={
           sound.local
             ? "Delete from this PC"
@@ -273,7 +319,7 @@ export function App() {
         onRemoveHotkey={() => saveHotkey(target, null)}
         onFavorite={() => api.toggleFavorite(sound.key).then(setSnap)}
         onListen={() => api.preview(sound.key)}
-        trimmed={sound.key in settings.trims}
+        trimmed={sound.trim !== null}
         onTrim={() => setTrimming({ sound, mode: "trim" })}
         onShare={() => setTrimming({ sound, mode: "share" })}
         onDelete={() => (sound.local ? deleteLocal(sound) : deleteSound(sound))}
@@ -504,14 +550,11 @@ export function App() {
         <TrimDialog
           sound={trimming.sound}
           mode={trimming.mode}
-          initial={settings.trims[trimming.sound.key]}
-          onSave={(startMs, endMs) =>
-            trimming.mode === "share"
-              ? share(trimming.sound, startMs, endMs)
-              : api.setTrim(trimming.sound.key, startMs, endMs).then(
-                  (s) => (setSnap(s), null),
-                  (e) => String(e),
-                )
+          onTrim={(startMs, endMs, whole) =>
+            saveTrim(trimming.sound, startMs, endMs, whole)
+          }
+          onShare={(name, startMs, endMs) =>
+            share(trimming.sound, name, startMs, endMs)
           }
           onClose={() => setTrimming(null)}
         />

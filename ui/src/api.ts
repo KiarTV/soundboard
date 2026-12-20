@@ -22,8 +22,6 @@ export type Settings = {
   muteMicHotkey: string | null;
   pushToTalkKey: string | null;
   favorites: string[];
-  /** Sound key -> the part that plays, [startMs, endMs]. */
-  trims: Record<string, [number, number]>;
 };
 
 export type Sound = {
@@ -33,6 +31,8 @@ export type Sound = {
   local: boolean;
   /** Length of the part that plays (the trim, if any). */
   durationMs: number;
+  /** [startMs, endMs] of the part that plays, when trimmed. */
+  trim: [number, number] | null;
 };
 
 export type Snapshot = {
@@ -54,7 +54,13 @@ export type Snapshot = {
 };
 
 type Remote = { url: string; key: string; token: string };
-export type LibrarySound = { id: string; name: string; storagePath: string };
+export type LibrarySound = {
+  id: string;
+  name: string;
+  storagePath: string;
+  /** The signed-in user's own trim of it. */
+  trim: [number, number] | null;
+};
 
 export type Target =
   | { kind: "sound"; key: string }
@@ -103,9 +109,18 @@ export const api = {
     remote: Remote,
     userId: string,
     key: string,
+    name: string,
     startMs: number,
     endMs: number,
-  ) => invoke<Snapshot>("share_sound", { remote, userId, key, startMs, endMs }),
+  ) =>
+    invoke<Snapshot>("share_sound", {
+      remote,
+      userId,
+      key,
+      name,
+      startMs,
+      endMs,
+    }),
 };
 
 export function hotkeyOf(settings: Settings, target: Target): string | null {

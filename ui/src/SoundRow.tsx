@@ -233,7 +233,7 @@ export function SoundEditor(p: EditorProps) {
         <span className="spacer" />
         {p.canShare && (
           <button type="button" className="btn primary" onClick={p.onShare}>
-            Share with the group
+            {p.sound.local ? "Share with the group" : "Share a trimmed copy"}
           </button>
         )}
       </div>

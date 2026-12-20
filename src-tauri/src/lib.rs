@@ -23,8 +23,8 @@ const FALLBACK_RATE: u32 = 48_000;
 /// user's own files may be long, to trim before sharing.
 const LIBRARY_MAX_SECS: u64 = 20;
 const LOCAL_MAX_SECS: u64 = 300;
-/// Bars in the trim view's waveform.
-const WAVEFORM_BARS: usize = 400;
+/// Most bars the trim view's waveform gets; shorter sounds get one bar per 2 ms (for zooming).
+const WAVEFORM_MAX_BARS: usize = 20_000;
 
 struct Sound {
     /// Engine voice id; stays the same while the sound is in the library.
@@ -39,6 +39,8 @@ struct Sound {
     data: Arc<[f32]>,
     /// The part that plays: the user's trim of `data`, or `data` itself.
     clip: Arc<[f32]>,
+    /// `[start_ms, end_ms]` of `clip` when trimmed.
+    trim: Option<[u64; 2]>,
 }
 
 struct Board {
@@ -80,7 +82,9 @@ struct SoundView {
     key: String,
     name: String,
     local: bool,
+    /// Length of the part that plays.
     duration_ms: u64,
+    trim: Option<[u64; 2]>,
 }
 
 #[derive(Serialize, Clone)]
@@ -260,6 +264,7 @@ impl Board {
                     name: s.name.clone(),
                     local: s.local,
                     duration_ms: s.duration_ms,
+                    trim: s.trim,
                 })
                 .collect(),
             failed: self.failed.clone(),
@@ -292,6 +297,8 @@ struct Item {
     name: String,
     path: PathBuf,
     local: bool,
+    /// The account's trim (library sounds; local ones keep theirs in settings).
+    trim: Option<[u64; 2]>,
 }
 
 fn items(library: &[LibrarySound]) -> Vec<Item> {
@@ -302,6 +309,7 @@ fn items(library: &[LibrarySound]) -> Vec<Item> {
             name: s.name.clone(),
             path: library::cache_file(s),
             local: false,
+            trim: s.trim,
         })
         .collect();
     let own = std::fs::read_dir(settings::sounds_dir())
@@ -317,6 +325,7 @@ fn items(library: &[LibrarySound]) -> Vec<Item> {
                 key: key.to_string_lossy().into_owned(),
                 name: name.to_string_lossy().into_owned(),
                 local: true,
+                trim: None,
                 path,
             });
         }
@@ -387,7 +396,12 @@ fn reload_sounds(app: &AppHandle, mut failed: Vec<(String, String)>) {
     let mut sounds: Vec<Sound> = decoded
         .into_iter()
         .map(|(item, id, data)| {
-            let clip = trimmed(&data, rate, b.settings.trims.get(&item.key));
+            let trim = if item.local {
+                b.settings.trims.get(&item.key).copied()
+            } else {
+                item.trim
+            };
+            let clip = trimmed(&data, rate, trim.as_ref());
             Sound {
                 id: id.unwrap_or_else(|| {
                     b.next_id += 1;
@@ -397,6 +411,7 @@ fn reload_sounds(app: &AppHandle, mut failed: Vec<(String, String)>) {
                 name: item.name.clone(),
                 local: item.local,
                 duration_ms: ms_of(clip.len(), rate),
+                trim: trim.filter(|_| clip.len() < data.len()),
                 data,
                 clip,
             }
@@ -777,7 +792,8 @@ fn trimmed(data: &Arc<[f32]>, rate: u32, trim: Option<&[u64; 2]>) -> Arc<[f32]> 
     }
 }
 
-/// Sets the part of a sound that plays; picking the whole sound removes the trim.
+/// Sets the part of a sound that plays; picking the whole sound removes the trim. Library
+/// sounds: the UI saves the trim to the account first, this applies it right away.
 #[tauri::command]
 fn set_trim(
     shared: State<Shared>,
@@ -794,13 +810,18 @@ fn set_trim(
         .find(|s| s.key == key)
         .ok_or("The sound is gone.")?;
     clip_range(s.data.len(), rate, start_ms, end_ms)?;
-    if start_ms == 0 && end_ms >= ms_of(s.data.len(), rate) {
-        b.settings.trims.remove(&key);
-    } else {
-        b.settings.trims.insert(key, [start_ms, end_ms]);
+    let trim = (start_ms > 0 || end_ms < ms_of(s.data.len(), rate)).then_some([start_ms, end_ms]);
+    if s.local {
+        match trim {
+            Some(t) => b.settings.trims.insert(key, t),
+            None => b.settings.trims.remove(&key),
+        };
+    } else if let Some(l) = b.library.iter_mut().find(|l| l.id == key) {
+        l.trim = trim;
     }
-    let clip = trimmed(&s.data, rate, b.settings.trims.get(&s.key));
+    let clip = trimmed(&s.data, rate, trim.as_ref());
     s.duration_ms = ms_of(clip.len(), rate);
+    s.trim = trim;
     // The audio thread may still be playing the old part; `previews` keeps it until it's done.
     b.previews.retain(|c| Arc::strong_count(c) > 1);
     b.previews.push(std::mem::replace(&mut s.clip, clip));
@@ -817,7 +838,9 @@ fn sound_waveform(shared: State<Shared>, key: String) -> Result<Waveform, String
         .iter()
         .find(|s| s.key == key)
         .ok_or("The sound is gone.")?;
-    let bar = s.data.len().div_ceil(WAVEFORM_BARS).max(1);
+    let bar = (b.decoded_rate as usize / 500)
+        .max(s.data.len().div_ceil(WAVEFORM_MAX_BARS))
+        .max(1);
     let peaks = s
         .data
         .chunks(bar)
@@ -855,24 +878,43 @@ fn preview_range(
     Ok(())
 }
 
-/// Shares `start_ms..end_ms` of one of the user's own sounds: measures its loudness, encodes it
-/// as Opus and uploads it, then removes the local copy. Hotkey and favorite move with it.
+/// The file behind a loaded sound and whether it is the user's own (not the library cache).
+fn source_file(app: &AppHandle, key: &str) -> Result<(PathBuf, bool), String> {
+    let shared = app.state::<Shared>();
+    let b = shared.lock();
+    let s = b
+        .sounds
+        .iter()
+        .find(|s| s.key == key)
+        .ok_or("The sound is gone.")?;
+    if s.local {
+        return Ok((settings::sounds_dir().join(key), true));
+    }
+    let entry = b
+        .library
+        .iter()
+        .find(|l| l.id == key)
+        .ok_or("The sound is gone.")?;
+    Ok((library::cache_file(entry), false))
+}
+
+/// Shares `start_ms..end_ms` of a sound as `name`: measures its loudness, encodes it as Opus
+/// and uploads it. One of the user's own files then leaves this PC (hotkey and favorite move
+/// with it); a library sound stays as it is and the upload is a new copy.
 #[tauri::command]
 async fn share_sound(
     app: AppHandle,
     remote: Remote,
     user_id: String,
     key: String,
+    name: String,
     start_ms: u64,
     end_ms: u64,
 ) -> Result<Snapshot, String> {
     if end_ms.saturating_sub(start_ms) > library::MAX_MS {
         return Err("The part to share can be 15 s at most.".into());
     }
-    let file = local_file(&app, &key)?;
-    let name = file
-        .file_stem()
-        .map_or("Sound".into(), |n| n.to_string_lossy().into_owned());
+    let (file, local) = source_file(&app, &key)?;
     let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
     let rate = audio::OPUS_RATE;
     let samples = audio::decode(bytes, rate, LOCAL_MAX_SECS).map_err(|e| e.to_string())?;
@@ -881,10 +923,12 @@ async fn share_sound(
     let ogg = audio::encode_ogg_opus(clip).map_err(|e| e.to_string())?;
     let duration_ms = ms_of(clip.len(), rate);
     let id = library::upload(&remote, &user_id, &name, ogg, duration_ms, gain_db).await?;
-    std::fs::remove_file(&file).map_err(|e| e.to_string())?;
-    // The uploaded sound is already the trimmed part.
-    app.state::<Shared>().lock().settings.trims.remove(&key);
-    move_key(&app, &key, &id);
+    if local {
+        std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+        // The uploaded sound is already the trimmed part.
+        app.state::<Shared>().lock().settings.trims.remove(&key);
+        move_key(&app, &key, &id);
+    }
     // The library sound itself arrives with the next sync (realtime).
     reload_sounds(&app, Vec::new());
     Ok(app.state::<Shared>().lock().snapshot())

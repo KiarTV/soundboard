@@ -28,6 +28,9 @@ pub struct LibrarySound {
     pub id: String,
     pub name: String,
     pub storage_path: String,
+    /// The signed-in user's own trim of it, `[start_ms, end_ms]` (table `trims`).
+    #[serde(default)]
+    pub trim: Option<[u64; 2]>,
 }
 
 pub fn cache_dir() -> PathBuf {
