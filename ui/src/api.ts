@@ -105,6 +105,7 @@ export const api = {
     invoke("preview_range", { key, startMs, endMs }),
   setTrim: (key: string, startMs: number, endMs: number) =>
     invoke<Snapshot>("set_trim", { key, startMs, endMs }),
+  /** Returns the new library sound, already on the board. */
   shareSound: (
     remote: Remote,
     userId: string,
@@ -113,7 +114,7 @@ export const api = {
     startMs: number,
     endMs: number,
   ) =>
-    invoke<Snapshot>("share_sound", {
+    invoke<[LibrarySound, Snapshot]>("share_sound", {
       remote,
       userId,
       key,

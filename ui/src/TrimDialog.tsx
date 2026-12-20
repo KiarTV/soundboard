@@ -15,6 +15,7 @@ import {
   moveStart,
   pan,
   secs,
+  SHARE_MAX_MS,
   shift,
   soundBounds,
   span,
@@ -24,14 +25,12 @@ import {
   type Range,
 } from "./trim";
 
-/** Longest part the shared library takes (ADR 0004). */
-const SHARE_MAX_MS = 15_000;
 /** Columns the waveform is drawn with, whatever the zoom. */
 const COLUMNS = 600;
 
 type Props = {
   sound: Sound;
-  /** "trim" sets the part that plays; "share" uploads a part to the library. */
+  /** "trim" sets the part that plays; "share" picks the part of a sound over 15 s to share. */
   mode: "trim" | "share";
   /** Returns an error message, or null once saved. */
   onTrim: (
@@ -39,11 +38,7 @@ type Props = {
     endMs: number,
     whole: boolean,
   ) => Promise<string | null>;
-  onShare: (
-    name: string,
-    startMs: number,
-    endMs: number,
-  ) => Promise<string | null>;
+  onShare: (startMs: number, endMs: number) => Promise<string | null>;
   onClose: () => void;
 };
 
@@ -55,8 +50,6 @@ type Drag =
 /** Pick a part of a sound on its waveform: drag the edges or the part, zoom, listen. */
 export function TrimDialog({ sound, mode, onTrim, onShare, onClose }: Props) {
   const share = mode === "share";
-  // A library sound shared again becomes a new copy; one of the user's files moves there.
-  const copy = share && !sound.local;
   const maxMs = share ? SHARE_MAX_MS : Infinity;
   const [wave, setWave] = useState<{
     durationMs: number;
@@ -64,9 +57,6 @@ export function TrimDialog({ sound, mode, onTrim, onShare, onClose }: Props) {
   } | null>(null);
   const [range, setRange] = useState<Range>([0, 0]);
   const [view, setView] = useState<Range>([0, 1]);
-  const [name, setName] = useState(
-    (copy ? `${sound.name} (trimmed)` : sound.name).slice(0, 40),
-  );
   const [play, setPlay] = useState<{
     at: number;
     from: number;
@@ -230,7 +220,7 @@ export function TrimDialog({ sound, mode, onTrim, onShare, onClose }: Props) {
     setBusy(true);
     setError(null);
     const err = share
-      ? await onShare(name.trim(), start, end)
+      ? await onShare(start, end)
       : await onTrim(start, end, whole);
     setBusy(false);
     if (err) setError(err);
@@ -272,18 +262,12 @@ export function TrimDialog({ sound, mode, onTrim, onShare, onClose }: Props) {
         }}
       >
         <h2 id="trim-title">
-          {copy ? "Share a trimmed copy of" : share ? "Share" : "Trim"} “
-          {sound.name}”
+          {share ? "Share" : "Trim"} “{sound.name}”
         </h2>
         {share && (
-          <label className="field">
-            Name in the library
-            <input
-              value={name}
-              maxLength={40}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
+          <p className="help">
+            Shared sounds can be 15 s at most, so pick the part to share.
+          </p>
         )}
 
         <div
@@ -366,14 +350,17 @@ export function TrimDialog({ sound, mode, onTrim, onShare, onClose }: Props) {
             <Scissors size={13} />
             Cut silence
           </button>
-          <button
-            type="button"
-            className="btn small quiet"
-            disabled={loading}
-            onClick={() => setRange(span(0, duration, limits))}
-          >
-            Whole sound
-          </button>
+          {/* Sharing only asks for a part when the whole sound is too long. */}
+          {!share && (
+            <button
+              type="button"
+              className="btn small quiet"
+              disabled={loading}
+              onClick={() => setRange(span(0, duration, limits))}
+            >
+              Whole sound
+            </button>
+          )}
           <span className="spacer" />
           <button
             type="button"
@@ -427,13 +414,11 @@ export function TrimDialog({ sound, mode, onTrim, onShare, onClose }: Props) {
         <p className="help">
           Drag the edges or the part, or drag across the waveform for a new
           part. Scroll to zoom, Shift+scroll to move along.{" "}
-          {copy
-            ? "The copy goes into the library for everyone; the original stays as it is."
-            : share
-              ? "Shared sounds can be 15 s at most and are evened out to the same loudness as the others."
-              : sound.local
-                ? "The trim is saved on this PC; the file stays as it is."
-                : "The trim is saved to your account, for you only; the shared sound stays as it is."}
+          {share
+            ? null
+            : sound.local
+              ? "The trim is saved on this PC; the file stays as it is."
+              : "The trim is saved to your account, for you only; the shared sound stays as it is."}
         </p>
         {error && (
           <p className="error" role="alert">
@@ -454,22 +439,15 @@ export function TrimDialog({ sound, mode, onTrim, onShare, onClose }: Props) {
             type="button"
             className="btn primary"
             onClick={save}
-            disabled={
-              busy || loading || (share && !name.trim()) || (copy && whole)
-            }
-            title={
-              copy && whole ? "Pick a shorter part for the copy" : undefined
-            }
+            disabled={busy || loading}
           >
             {busy
               ? share
                 ? "Sharing…"
                 : "Saving…"
-              : copy
-                ? "Share copy"
-                : share
-                  ? "Share with everyone"
-                  : "Save trim"}
+              : share
+                ? "Share with the group"
+                : "Save trim"}
           </button>
         </div>
       </div>

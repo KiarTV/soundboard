@@ -117,7 +117,8 @@ type EditorProps = {
   onFavorite: () => void;
   onListen: () => void;
   onTrim: () => void;
-  onShare: () => void;
+  /** Shares the part that plays; settles once shared or failed. */
+  onShare: () => Promise<void>;
   onDelete: () => void;
   onClose: () => void;
 };
@@ -128,6 +129,16 @@ export function SoundEditor(p: EditorProps) {
   const [name, setName] = useState(p.sound.name);
   // Delete asks once more on the button itself instead of a popup.
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  // Share shares what plays: one of the user's files, or a group sound they trimmed (as a
+  // new sound). An untrimmed group sound has nothing new to share.
+  const shareLabel = !p.canShare
+    ? null
+    : p.sound.local
+      ? "Share with the group"
+      : p.trimmed
+        ? "Share as a new sound"
+        : null;
   const { onClose } = p;
   // Escape closes the editor, unless a dialog (hotkey, trim) is open on top of it.
   useEffect(() => {
@@ -151,8 +162,12 @@ export function SoundEditor(p: EditorProps) {
         <div>
           <h2>{p.sound.name}</h2>
           <span className="muted">
-            {p.owner === "You" ? "Your sound" : "Shared by the group"} ·{" "}
-            {seconds(p.sound.durationMs)}
+            {p.sound.local
+              ? "Only on this PC"
+              : p.owner === "You"
+                ? "Shared by you"
+                : "Shared by the group"}{" "}
+            · {seconds(p.sound.durationMs)}
             {p.trimmed && " (trimmed)"}
           </span>
         </div>
@@ -231,9 +246,22 @@ export function SoundEditor(p: EditorProps) {
           </button>
         )}
         <span className="spacer" />
-        {p.canShare && (
-          <button type="button" className="btn primary" onClick={p.onShare}>
-            {p.sound.local ? "Share with the group" : "Share a trimmed copy"}
+        {shareLabel && (
+          <button
+            type="button"
+            className={p.sound.local ? "btn primary" : "btn"}
+            disabled={sharing}
+            title={
+              p.sound.local
+                ? undefined
+                : "Your trimmed part goes into the library as its own sound; the original stays."
+            }
+            onClick={() => {
+              setSharing(true);
+              p.onShare().finally(() => setSharing(false));
+            }}
+          >
+            {sharing ? "Sharing…" : shareLabel}
           </button>
         )}
       </div>

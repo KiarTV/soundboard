@@ -900,7 +900,8 @@ fn source_file(app: &AppHandle, key: &str) -> Result<(PathBuf, bool), String> {
 
 /// Shares `start_ms..end_ms` of a sound as `name`: measures its loudness, encodes it as Opus
 /// and uploads it. One of the user's own files then leaves this PC (hotkey and favorite move
-/// with it); a library sound stays as it is and the upload is a new copy.
+/// with it); a library sound stays as it is and the upload is a new copy. Returns the new
+/// library sound, already on the board.
 #[tauri::command]
 async fn share_sound(
     app: AppHandle,
@@ -910,7 +911,7 @@ async fn share_sound(
     name: String,
     start_ms: u64,
     end_ms: u64,
-) -> Result<Snapshot, String> {
+) -> Result<(LibrarySound, Snapshot), String> {
     if end_ms.saturating_sub(start_ms) > library::MAX_MS {
         return Err("The part to share can be 15 s at most.".into());
     }
@@ -922,16 +923,25 @@ async fn share_sound(
     let gain_db = audio::loudness_gain_db(clip, rate);
     let ogg = audio::encode_ogg_opus(clip).map_err(|e| e.to_string())?;
     let duration_ms = ms_of(clip.len(), rate);
-    let id = library::upload(&remote, &user_id, &name, ogg, duration_ms, gain_db).await?;
+    let sound = library::upload(&remote, &user_id, &name, ogg, duration_ms, gain_db).await?;
+    {
+        // Listed now (`upload` cached the file), the sound stays on the board instead of
+        // dropping off until the next sync brings it back.
+        let shared = app.state::<Shared>();
+        let mut b = shared.lock();
+        if !b.library.iter().any(|l| l.id == sound.id) {
+            b.library.push(sound.clone());
+        }
+    }
     if local {
         std::fs::remove_file(&file).map_err(|e| e.to_string())?;
         // The uploaded sound is already the trimmed part.
         app.state::<Shared>().lock().settings.trims.remove(&key);
-        move_key(&app, &key, &id);
+        move_key(&app, &key, &sound.id);
     }
-    // The library sound itself arrives with the next sync (realtime).
     reload_sounds(&app, Vec::new());
-    Ok(app.state::<Shared>().lock().snapshot())
+    let snapshot = app.state::<Shared>().lock().snapshot();
+    Ok((sound, snapshot))
 }
 
 /// Moves a sound's hotkey, favorite and trim to its new key.

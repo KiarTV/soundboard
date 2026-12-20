@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::settings;
@@ -22,7 +22,7 @@ pub struct Remote {
 }
 
 /// A row of the `sounds` table, as far as the app needs it.
-#[derive(Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct LibrarySound {
     pub id: String,
@@ -94,12 +94,8 @@ pub async fn fetch_missing(remote: &Remote, sounds: &[LibrarySound]) -> Vec<(Str
         }
         .await;
         match result {
-            // Write then rename, so a half-written file never looks cached.
             Ok(bytes) => {
-                let tmp = file.with_extension("part");
-                if let Err(e) =
-                    std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, file))
-                {
+                if let Err(e) = store(file, &bytes) {
                     failed.push((s.name.clone(), e.to_string()));
                 }
             }
@@ -107,6 +103,12 @@ pub async fn fetch_missing(remote: &Remote, sounds: &[LibrarySound]) -> Vec<(Str
         }
     }
     failed
+}
+
+/// Writes a cache file, then renames it into place, so a half-written file never looks cached.
+fn store(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = file.with_extension("part");
+    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, file))
 }
 
 fn content_type(ext: &str) -> Option<&'static str> {
@@ -134,8 +136,8 @@ pub fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Uploads an Ogg Opus sound into the user's folder and adds it to the `sounds` table.
-/// Returns the new row's id.
+/// Uploads an Ogg Opus sound into the user's folder, adds it to the `sounds` table and keeps it
+/// in the cache, so it plays at once instead of after the next sync downloads it again.
 pub async fn upload(
     remote: &Remote,
     user_id: &str,
@@ -143,7 +145,7 @@ pub async fn upload(
     bytes: Vec<u8>,
     duration_ms: u64,
     gain_db: f32,
-) -> Result<String, String> {
+) -> Result<LibrarySound, String> {
     if bytes.len() > MAX_BYTES {
         return Err("The sound is larger than 2 MB, even as Opus.".into());
     }
@@ -153,6 +155,11 @@ pub async fn upload(
     let file_hash = hash(&bytes);
     let storage_path = format!("{user_id}/{file_hash}.ogg");
     let name: String = name.trim().chars().take(40).collect();
+    let name = if name.is_empty() {
+        "Sound".into()
+    } else {
+        name
+    };
     let client = reqwest::Client::new();
 
     let res = remote
@@ -176,7 +183,7 @@ pub async fn upload(
     }
 
     let row = serde_json::json!({
-        "name": if name.is_empty() { "Sound".to_string() } else { name },
+        "name": name,
         "uploader": user_id,
         "storage_path": storage_path,
         "file_hash": file_hash,
@@ -200,11 +207,21 @@ pub async fn upload(
             .json()
             .await
             .map_err(|e| format!("Saving failed: {e}"))?;
-        return rows
+        let id = rows
             .into_iter()
             .next()
             .map(|r| r.id)
-            .ok_or_else(|| "Saving failed: no row came back.".into());
+            .ok_or("Saving failed: no row came back.")?;
+        let sound = LibrarySound {
+            id,
+            name,
+            storage_path,
+            trim: None,
+        };
+        // Not cached is fine: the next sync downloads it.
+        let _ =
+            std::fs::create_dir_all(cache_dir()).and_then(|()| store(&cache_file(&sound), &bytes));
+        return Ok(sound);
     }
     let status = res.status();
     let body = res.text().await.unwrap_or_default();

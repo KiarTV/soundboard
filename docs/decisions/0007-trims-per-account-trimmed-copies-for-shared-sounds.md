@@ -13,8 +13,10 @@ change them for the group; a trim kept only on one PC got lost on the next PC.
   start_ms, end_ms; RLS: own rows only). The app loads it with the library and applies it when
   the sound loads. The file and the library row stay as they are.
 - A trim of one of the user's own files stays in `settings.json` on that PC, like the file.
-- To change a library sound for everyone, an approved user shares a trimmed copy: the picked
-  part becomes a new library sound; the original stays.
+- Share shares what plays, in one click, for approved users. One of the user's own files goes
+  to the library with its trim applied; only a part over 15 s asks for a pick first. A library
+  sound the user trimmed can be shared as a new sound (the trimmed part); the original stays.
+  An untrimmed library sound has nothing new to share, so it shows no share button.
 - Trims are applied after loudness normalization of the whole sound, not re-measured per part.
 
 ## Consequences

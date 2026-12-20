@@ -22,6 +22,7 @@ import { Meters } from "./Meters";
 import { Keycaps, SoundEditor, SoundRow } from "./SoundRow";
 import { Settings as SettingsPage } from "./Settings";
 import { TrimDialog } from "./TrimDialog";
+import { SHARE_MAX_MS } from "./trim";
 import { UpdateNotice } from "./UpdateNotice";
 import { useAccount } from "./account";
 import { remote, supabase, type LibraryRow } from "./supabase";
@@ -223,31 +224,60 @@ export function App() {
       setFileErrors([[sound.name, `Could not rename: ${error.message}`]]);
   }
 
+  /** Uploads `startMs..endMs` of a sound. The new sound is on the board at once and an open
+   * editor follows it there. */
   async function share(
     sound: Sound,
-    name: string,
     startMs: number,
     endMs: number,
   ): Promise<string | null> {
     if (!account) return "Sign in first.";
+    const uploader = account.session.user.id;
+    // A group sound shared again is a new sound: the part this user trimmed.
+    const name = sound.local
+      ? sound.name
+      : `${sound.name.slice(0, 30).trimEnd()} (trimmed)`;
     setSharing((n) => n + 1);
     try {
-      setSnap(
-        await api.shareSound(
-          remote(account.session),
-          account.session.user.id,
-          sound.key,
-          name,
-          startMs,
-          endMs,
-        ),
+      const [added, next] = await api.shareSound(
+        remote(account.session),
+        uploader,
+        sound.key,
+        name,
+        startMs,
+        endMs,
       );
+      // Marks it as the user's until realtime brings the row.
+      setRows((r) =>
+        !r || r.some((x) => x.id === added.id)
+          ? r
+          : [
+              ...r,
+              {
+                id: added.id,
+                name: added.name,
+                storage_path: added.storagePath,
+                uploader,
+              },
+            ],
+      );
+      setSnap(next);
+      setEditing((open) => (open === sound.key ? added.id : open));
       return null;
     } catch (e) {
       return String(e);
     } finally {
       setSharing((n) => n - 1);
     }
+  }
+
+  /** Share shares what plays (the trim, if any); past 15 s the user picks a part first. */
+  async function shareNow(sound: Sound) {
+    const [start, end] = sound.trim ?? [0, sound.durationMs];
+    if (end - start > SHARE_MAX_MS)
+      return setTrimming({ sound, mode: "share" });
+    const err = await share(sound, start, end);
+    if (err) setFileErrors([[sound.name, err]]);
   }
 
   /** A library sound's trim goes to the account (every PC); a local file's stays on this PC. */
@@ -321,7 +351,7 @@ export function App() {
         onListen={() => api.preview(sound.key)}
         trimmed={sound.trim !== null}
         onTrim={() => setTrimming({ sound, mode: "trim" })}
-        onShare={() => setTrimming({ sound, mode: "share" })}
+        onShare={() => shareNow(sound)}
         onDelete={() => (sound.local ? deleteLocal(sound) : deleteSound(sound))}
         onClose={() => setEditing(null)}
       />
@@ -553,9 +583,7 @@ export function App() {
           onTrim={(startMs, endMs, whole) =>
             saveTrim(trimming.sound, startMs, endMs, whole)
           }
-          onShare={(name, startMs, endMs) =>
-            share(trimming.sound, name, startMs, endMs)
-          }
+          onShare={(startMs, endMs) => share(trimming.sound, startMs, endMs)}
           onClose={() => setTrimming(null)}
         />
       )}

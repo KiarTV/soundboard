@@ -5,6 +5,8 @@ export type Range = [number, number];
 export type Limits = { duration: number; maxMs: number };
 
 export const STEP_MS = 10;
+/** Longest part the shared library takes (ADR 0004). */
+export const SHARE_MAX_MS = 15_000;
 /** Narrowest view when zoomed in. */
 const MIN_VIEW_MS = 200;
 
