@@ -57,7 +57,10 @@ export function App() {
   const [filter, setFilter] = useState<Filter>("all");
   const [editing, setEditing] = useState<string | null>(null);
   const [hotkeyEdit, setHotkeyEdit] = useState<HotkeyEdit | null>(null);
-  const [trimming, setTrimming] = useState<Sound | null>(null);
+  const [trimming, setTrimming] = useState<{
+    sound: Sound;
+    mode: "trim" | "share";
+  } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
@@ -270,7 +273,9 @@ export function App() {
         onRemoveHotkey={() => saveHotkey(target, null)}
         onFavorite={() => api.toggleFavorite(sound.key).then(setSnap)}
         onListen={() => api.preview(sound.key)}
-        onShare={() => setTrimming(sound)}
+        trimmed={sound.key in settings.trims}
+        onTrim={() => setTrimming({ sound, mode: "trim" })}
+        onShare={() => setTrimming({ sound, mode: "share" })}
         onDelete={() => (sound.local ? deleteLocal(sound) : deleteSound(sound))}
         onClose={() => setEditing(null)}
       />
@@ -497,8 +502,17 @@ export function App() {
 
       {trimming && (
         <TrimDialog
-          sound={trimming}
-          onShare={(startMs, endMs) => share(trimming, startMs, endMs)}
+          sound={trimming.sound}
+          mode={trimming.mode}
+          initial={settings.trims[trimming.sound.key]}
+          onSave={(startMs, endMs) =>
+            trimming.mode === "share"
+              ? share(trimming.sound, startMs, endMs)
+              : api.setTrim(trimming.sound.key, startMs, endMs).then(
+                  (s) => (setSnap(s), null),
+                  (e) => String(e),
+                )
+          }
           onClose={() => setTrimming(null)}
         />
       )}

@@ -107,6 +107,8 @@ type EditorProps = {
   favorite: boolean;
   canRename: boolean;
   canShare: boolean;
+  /** Plays only the part the user picked. */
+  trimmed: boolean;
   /** Label of the delete button, or null when this user may not delete it. */
   deleteLabel: string | null;
   onRename: (name: string) => void;
@@ -114,6 +116,7 @@ type EditorProps = {
   onRemoveHotkey: () => void;
   onFavorite: () => void;
   onListen: () => void;
+  onTrim: () => void;
   onShare: () => void;
   onDelete: () => void;
   onClose: () => void;
@@ -150,6 +153,7 @@ export function SoundEditor(p: EditorProps) {
           <span className="muted">
             {p.owner === "You" ? "Your sound" : "Shared by the group"} ·{" "}
             {seconds(p.sound.durationMs)}
+            {p.trimmed && " (trimmed)"}
           </span>
         </div>
         <button
@@ -198,6 +202,9 @@ export function SoundEditor(p: EditorProps) {
       <div className="editor-actions">
         <button type="button" className="btn" onClick={p.onListen}>
           Listen on my headset
+        </button>
+        <button type="button" className="btn" onClick={p.onTrim}>
+          {p.trimmed ? "Change trim" : "Trim"}
         </button>
         <button
           type="button"

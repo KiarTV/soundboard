@@ -22,6 +22,8 @@ export type Settings = {
   muteMicHotkey: string | null;
   pushToTalkKey: string | null;
   favorites: string[];
+  /** Sound key -> the part that plays, [startMs, endMs]. */
+  trims: Record<string, [number, number]>;
 };
 
 export type Sound = {
@@ -29,6 +31,7 @@ export type Sound = {
   name: string;
   /** One of the user's own files, not from the shared library. */
   local: boolean;
+  /** Length of the part that plays (the trim, if any). */
   durationMs: number;
 };
 
@@ -94,6 +97,8 @@ export const api = {
     invoke<{ durationMs: number; peaks: number[] }>("sound_waveform", { key }),
   previewRange: (key: string, startMs: number, endMs: number) =>
     invoke("preview_range", { key, startMs, endMs }),
+  setTrim: (key: string, startMs: number, endMs: number) =>
+    invoke<Snapshot>("set_trim", { key, startMs, endMs }),
   shareSound: (
     remote: Remote,
     userId: string,

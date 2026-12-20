@@ -46,6 +46,8 @@ pub struct Settings {
     /// `KeyboardEvent.code` held down while sounds play, e.g. a game's `KeyV`.
     pub push_to_talk_key: Option<String>,
     pub favorites: BTreeSet<String>,
+    /// Sound key -> the part that plays, `[start_ms, end_ms]`. Missing = the whole sound.
+    pub trims: BTreeMap<String, [u64; 2]>,
 }
 
 /// The user's own sounds, usable without an account.

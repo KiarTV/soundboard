@@ -33,8 +33,12 @@ struct Sound {
     name: String,
     /// A file in the user's own sounds folder, not from the shared library.
     local: bool,
+    /// Length of `clip`.
     duration_ms: u64,
+    /// The whole decoded sound, for the trim view.
     data: Arc<[f32]>,
+    /// The part that plays: the user's trim of `data`, or `data` itself.
+    clip: Arc<[f32]>,
 }
 
 struct Board {
@@ -173,7 +177,7 @@ impl Board {
         };
         if let Some(e) = self.engine.as_mut() {
             self.ptt.press();
-            e.play(s.id, &s.data, pressed, mode);
+            e.play(s.id, &s.clip, pressed, mode);
         }
     }
 
@@ -382,16 +386,20 @@ fn reload_sounds(app: &AppHandle, mut failed: Vec<(String, String)>) {
     }
     let mut sounds: Vec<Sound> = decoded
         .into_iter()
-        .map(|(item, id, data)| Sound {
-            id: id.unwrap_or_else(|| {
-                b.next_id += 1;
-                b.next_id
-            }),
-            key: item.key.clone(),
-            name: item.name.clone(),
-            local: item.local,
-            duration_ms: data.len() as u64 * 1000 / u64::from(rate),
-            data,
+        .map(|(item, id, data)| {
+            let clip = trimmed(&data, rate, b.settings.trims.get(&item.key));
+            Sound {
+                id: id.unwrap_or_else(|| {
+                    b.next_id += 1;
+                    b.next_id
+                }),
+                key: item.key.clone(),
+                name: item.name.clone(),
+                local: item.local,
+                duration_ms: ms_of(clip.len(), rate),
+                data,
+                clip,
+            }
         })
         .collect();
     sounds.sort_by_key(|s| s.name.to_lowercase());
@@ -574,7 +582,7 @@ fn preview(shared: State<Shared>, key: String) {
     let mut guard = shared.lock();
     let b = &mut *guard;
     if let (Some(e), Some(s)) = (b.engine.as_mut(), b.sounds.iter().find(|s| s.key == key)) {
-        e.preview(s.id, &s.data);
+        e.preview(s.id, &s.clip);
     }
 }
 
@@ -734,17 +742,17 @@ fn open_vb_cable() -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Samples of `start_ms..end_ms` in a sound of `len` samples at `rate`; at most the library's
-/// 15 s.
+fn ms_of(samples: usize, rate: u32) -> u64 {
+    samples as u64 * 1000 / u64::from(rate)
+}
+
+/// Samples of `start_ms..end_ms` in a sound of `len` samples at `rate`.
 fn clip_range(
     len: usize,
     rate: u32,
     start_ms: u64,
     end_ms: u64,
 ) -> Result<std::ops::Range<usize>, String> {
-    if end_ms.saturating_sub(start_ms) > library::MAX_MS {
-        return Err("The part to share can be 15 s at most.".into());
-    }
     let at = |ms: u64| usize::try_from(ms * u64::from(rate) / 1000).map_or(len, |s| s.min(len));
     let range = at(start_ms)..at(end_ms);
     if range.is_empty() {
@@ -759,6 +767,45 @@ struct Waveform {
     duration_ms: u64,
     /// Peak of each bar, 0..=1.
     peaks: Vec<f32>,
+}
+
+/// The part of `data` that plays: the user's trim, or all of it.
+fn trimmed(data: &Arc<[f32]>, rate: u32, trim: Option<&[u64; 2]>) -> Arc<[f32]> {
+    match trim.and_then(|&[start, end]| clip_range(data.len(), rate, start, end).ok()) {
+        Some(r) if r.len() < data.len() => data[r].into(),
+        _ => data.clone(),
+    }
+}
+
+/// Sets the part of a sound that plays; picking the whole sound removes the trim.
+#[tauri::command]
+fn set_trim(
+    shared: State<Shared>,
+    key: String,
+    start_ms: u64,
+    end_ms: u64,
+) -> Result<Snapshot, String> {
+    let mut guard = shared.lock();
+    let b = &mut *guard;
+    let rate = b.decoded_rate;
+    let s = b
+        .sounds
+        .iter_mut()
+        .find(|s| s.key == key)
+        .ok_or("The sound is gone.")?;
+    clip_range(s.data.len(), rate, start_ms, end_ms)?;
+    if start_ms == 0 && end_ms >= ms_of(s.data.len(), rate) {
+        b.settings.trims.remove(&key);
+    } else {
+        b.settings.trims.insert(key, [start_ms, end_ms]);
+    }
+    let clip = trimmed(&s.data, rate, b.settings.trims.get(&s.key));
+    s.duration_ms = ms_of(clip.len(), rate);
+    // The audio thread may still be playing the old part; `previews` keeps it until it's done.
+    b.previews.retain(|c| Arc::strong_count(c) > 1);
+    b.previews.push(std::mem::replace(&mut s.clip, clip));
+    b.save();
+    Ok(b.snapshot())
 }
 
 /// The shape of a loaded sound, for the trim view.
@@ -777,7 +824,7 @@ fn sound_waveform(shared: State<Shared>, key: String) -> Result<Waveform, String
         .map(|c| c.iter().fold(0.0f32, |m, x| m.max(x.abs())).min(1.0))
         .collect();
     Ok(Waveform {
-        duration_ms: s.duration_ms,
+        duration_ms: ms_of(s.data.len(), b.decoded_rate),
         peaks,
     })
 }
@@ -819,6 +866,9 @@ async fn share_sound(
     start_ms: u64,
     end_ms: u64,
 ) -> Result<Snapshot, String> {
+    if end_ms.saturating_sub(start_ms) > library::MAX_MS {
+        return Err("The part to share can be 15 s at most.".into());
+    }
     let file = local_file(&app, &key)?;
     let name = file
         .file_stem()
@@ -829,16 +879,18 @@ async fn share_sound(
     let clip = &samples[clip_range(samples.len(), rate, start_ms, end_ms)?];
     let gain_db = audio::loudness_gain_db(clip, rate);
     let ogg = audio::encode_ogg_opus(clip).map_err(|e| e.to_string())?;
-    let duration_ms = clip.len() as u64 * 1000 / u64::from(rate);
+    let duration_ms = ms_of(clip.len(), rate);
     let id = library::upload(&remote, &user_id, &name, ogg, duration_ms, gain_db).await?;
     std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+    // The uploaded sound is already the trimmed part.
+    app.state::<Shared>().lock().settings.trims.remove(&key);
     move_key(&app, &key, &id);
     // The library sound itself arrives with the next sync (realtime).
     reload_sounds(&app, Vec::new());
     Ok(app.state::<Shared>().lock().snapshot())
 }
 
-/// Moves a sound's hotkey and favorite to its new key.
+/// Moves a sound's hotkey, favorite and trim to its new key.
 fn move_key(app: &AppHandle, from: &str, to: &str) {
     {
         let shared = app.state::<Shared>();
@@ -849,6 +901,9 @@ fn move_key(app: &AppHandle, from: &str, to: &str) {
         }
         if s.favorites.remove(from) {
             s.favorites.insert(to.to_string());
+        }
+        if let Some(trim) = s.trims.remove(from) {
+            s.trims.insert(to.to_string(), trim);
         }
         b.save();
     }
@@ -923,6 +978,7 @@ pub fn run() {
             refresh_devices,
             set_devices,
             set_volume,
+            set_trim,
             set_play_mode,
             play,
             preview,
@@ -953,16 +1009,27 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{clip_range, local_file_name};
+    use std::sync::Arc;
+
+    use super::{clip_range, local_file_name, trimmed};
 
     #[test]
-    fn clip_ranges_stay_inside_the_sound_and_the_limit() {
+    fn clip_ranges_stay_inside_the_sound() {
         // 20 s at 1 kHz.
         assert_eq!(clip_range(20_000, 1000, 2_000, 9_000), Ok(2_000..9_000));
         assert_eq!(clip_range(20_000, 1000, 15_000, 30_000), Ok(15_000..20_000));
-        assert!(clip_range(20_000, 1000, 0, 15_001).is_err());
         assert!(clip_range(20_000, 1000, 5_000, 5_000).is_err());
         assert!(clip_range(20_000, 1000, 30_000, 40_000).is_err());
+    }
+
+    #[test]
+    fn trims_cut_the_sound_and_bad_trims_play_all_of_it() {
+        let data: Arc<[f32]> = (0..20_000).map(|i| i as f32).collect();
+        let part = trimmed(&data, 1000, Some(&[2_000, 5_000]));
+        assert_eq!((part.len(), part[0]), (3_000, 2_000.0));
+        for bad in [None, Some(&[30_000, 40_000]), Some(&[0, 20_000])] {
+            assert!(Arc::ptr_eq(&trimmed(&data, 1000, bad), &data));
+        }
     }
 
     #[test]
