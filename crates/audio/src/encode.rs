@@ -4,28 +4,62 @@ use ogg::writing::{PacketWriteEndInfo, PacketWriter};
 use opus::{Application, Bitrate, Channels, Encoder};
 
 use crate::Error;
+use crate::mixer::soft_limit;
 
 /// Loudness every sound is brought to.
 pub const TARGET_LUFS: f64 = -16.0;
 /// Most a quiet sound is raised, so near-silence isn't blown up into noise.
-const MAX_BOOST_DB: f64 = 20.0;
+const MAX_BOOST_DB: f64 = 30.0;
 /// Sample rate Opus encodes at; give [`encode_ogg_opus`] samples at this rate.
 pub const OPUS_RATE: u32 = 48_000;
 /// 20 ms frames.
 const FRAME: usize = 960;
 
-/// Gain in dB that brings mono `samples` to [`TARGET_LUFS`]. 0 when there is nothing to
-/// measure (silence, or shorter than the 400 ms EBU R128 needs).
-pub fn loudness_gain_db(samples: &[f32], rate: u32) -> f32 {
-    let Ok(mut meter) = ebur128::EbuR128::new(1, rate, ebur128::Mode::I) else {
-        return 0.0;
+/// Loudness every sound plays at with its volume at 100%: [`TARGET_LUFS`] + 6 dB, as loud as
+/// the board has always played sounds (it used to double them in the mixer).
+pub const PLAY_LUFS: f64 = TARGET_LUFS + 6.0;
+
+/// Integrated loudness of mono `samples`, None for silence. EBU R128 needs 400 ms, so a
+/// shorter sound is measured looped to that length.
+fn lufs(samples: &[f32], rate: u32) -> Option<f64> {
+    let min = rate as usize * 2 / 5;
+    let looped: Vec<f32>;
+    let samples = if !samples.is_empty() && samples.len() < min {
+        looped = samples.iter().cycle().take(min).copied().collect();
+        &looped
+    } else {
+        samples
     };
-    match meter
-        .add_frames_f32(samples)
-        .and_then(|()| meter.loudness_global())
-    {
-        Ok(lufs) if lufs.is_finite() => (TARGET_LUFS - lufs).clamp(-40.0, MAX_BOOST_DB) as f32,
-        _ => 0.0,
+    let mut meter = ebur128::EbuR128::new(1, rate, ebur128::Mode::I).ok()?;
+    meter.add_frames_f32(samples).ok()?;
+    meter.loudness_global().ok().filter(|l| l.is_finite())
+}
+
+/// Gain in dB that brings mono `samples` to [`TARGET_LUFS`]; 0 for silence.
+pub fn loudness_gain_db(samples: &[f32], rate: u32) -> f32 {
+    lufs(samples, rate).map_or(0.0, |l| (TARGET_LUFS - l).clamp(-40.0, MAX_BOOST_DB) as f32)
+}
+
+/// Levels a sound to play at [`PLAY_LUFS`], peaks already eased by the mix limiter's curve:
+/// the limiter costs peaky sounds more loudness than dense ones, so the gain is corrected
+/// until the limited result measures right. Every sound then comes out equally loud and a
+/// volume slider sets exactly that level.
+pub fn level(samples: &mut [f32], rate: u32) {
+    let Some(start) = lufs(samples, rate) else {
+        return;
+    };
+    let want = start + (PLAY_LUFS - start).clamp(-40.0, MAX_BOOST_DB);
+    let original = samples.to_vec();
+    let mut db = want - start;
+    for _ in 0..4 {
+        let g = 10f32.powf(db as f32 / 20.0);
+        for (s, o) in samples.iter_mut().zip(&original) {
+            *s = soft_limit(o * g);
+        }
+        match lufs(samples, rate) {
+            Some(now) if (want - now).abs() > 0.05 => db = (db + want - now).min(40.0),
+            _ => break,
+        }
     }
 }
 
@@ -97,7 +131,28 @@ mod tests {
         let gain = loudness_gain_db(&sine(0.1, 3.0), OPUS_RATE);
         assert!((gain - 7.0).abs() < 0.5, "gain {gain}");
         assert_eq!(loudness_gain_db(&vec![0.0; 48_000], OPUS_RATE), 0.0);
-        assert_eq!(loudness_gain_db(&sine(0.1, 0.1), OPUS_RATE), 0.0);
+        // Shorter than the 400 ms R128 needs: measured looped, same answer.
+        let short = loudness_gain_db(&sine(0.1, 0.1), OPUS_RATE);
+        assert!((short - gain).abs() < 0.5, "short {short}");
+    }
+
+    #[test]
+    fn levelled_sounds_play_equally_loud_and_never_pass_full_scale() {
+        // Quiet and steady, short, and peaky (a loud click every 100 ms over a quiet hum).
+        let peaky: Vec<f32> = sine(0.02, 2.0)
+            .iter()
+            .enumerate()
+            .map(|(i, s)| if i % 4800 < 48 { 0.9 } else { *s })
+            .collect();
+        for mut s in [sine(0.05, 3.0), sine(0.5, 0.2), peaky] {
+            level(&mut s, OPUS_RATE);
+            let now = lufs(&s, OPUS_RATE).unwrap();
+            assert!((now - PLAY_LUFS).abs() < 0.1, "{now} LUFS");
+            assert!(s.iter().all(|x| x.abs() <= 1.0));
+        }
+        let mut silence = vec![0.0; 48_000];
+        level(&mut silence, OPUS_RATE);
+        assert!(silence.iter().all(|x| *x == 0.0));
     }
 
     #[test]

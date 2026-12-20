@@ -16,4 +16,9 @@ mix bus stops stacked sounds from clipping.
 - Update 2026-12-17: the app measures every sound when it loads it (library and the user's
   own files alike) and applies the gain then; `gain_db` is still stored on upload for reference.
   Raising a quiet sound is capped at +20 dB, so near-silence isn't blown up into noise.
+- Update 2026-12-20: every sound, and every trimmed part on its own, is levelled to play at
+  -10 LUFS at 100% (-16 LUFS plus the 6 dB the mixer used to add), with its peaks already
+  shaped by the mix limiter's curve and the gain corrected until the limited result measures
+  right. Peaky and dense sounds then play equally loud and a volume slider sets that level.
+  Sounds under 400 ms are measured looped. The boost cap for quiet sounds is now +30 dB.
 - Longer clips must be trimmed in the upload view (Phase 4).

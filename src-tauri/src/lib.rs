@@ -333,10 +333,11 @@ fn items(library: &[LibrarySound]) -> Vec<Item> {
     items
 }
 
-/// Brings a freshly decoded sound to the common loudness (ADR 0004).
+/// Levels a freshly made sound or part to the loudness every sound plays at (ADR 0004). A
+/// shared Arc is a whole sound that is already levelled and stays as it is.
 fn normalize(mut data: Arc<[f32]>, rate: u32) -> Arc<[f32]> {
     if let Some(samples) = Arc::get_mut(&mut data) {
-        audio::apply_gain(samples, audio::loudness_gain_db(samples, rate));
+        audio::level(samples, rate);
     }
     data
 }
@@ -784,10 +785,10 @@ struct Waveform {
     peaks: Vec<f32>,
 }
 
-/// The part of `data` that plays: the user's trim, or all of it.
+/// The part of `data` that plays: the user's trim, levelled on its own, or all of it.
 fn trimmed(data: &Arc<[f32]>, rate: u32, trim: Option<&[u64; 2]>) -> Arc<[f32]> {
     match trim.and_then(|&[start, end]| clip_range(data.len(), rate, start, end).ok()) {
-        Some(r) if r.len() < data.len() => data[r].into(),
+        Some(r) if r.len() < data.len() => normalize(data[r].into(), rate),
         _ => data.clone(),
     }
 }
@@ -867,8 +868,11 @@ fn preview_range(
         .iter()
         .find(|s| s.key == key)
         .ok_or("The sound is gone.")?;
-    let clip: Arc<[f32]> =
-        s.data[clip_range(s.data.len(), b.decoded_rate, start_ms, end_ms)?].into();
+    // Levelled like the trim it previews, so it sounds the way it will play.
+    let clip = normalize(
+        s.data[clip_range(s.data.len(), b.decoded_rate, start_ms, end_ms)?].into(),
+        b.decoded_rate,
+    );
     // Only ours left means the audio thread is done with it, so dropping it here is safe.
     b.previews.retain(|c| Arc::strong_count(c) > 1);
     if let Some(e) = b.engine.as_mut() {
@@ -1152,7 +1156,7 @@ mod tests {
     fn trims_cut_the_sound_and_bad_trims_play_all_of_it() {
         let data: Arc<[f32]> = (0..20_000).map(|i| i as f32).collect();
         let part = trimmed(&data, 1000, Some(&[2_000, 5_000]));
-        assert_eq!((part.len(), part[0]), (3_000, 2_000.0));
+        assert_eq!(part.len(), 3_000);
         for bad in [None, Some(&[30_000, 40_000]), Some(&[0, 20_000])] {
             assert!(Arc::ptr_eq(&trimmed(&data, 1000, bad), &data));
         }

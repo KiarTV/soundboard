@@ -44,7 +44,7 @@ to every member's board, with sharing approved by the admin. Not a public sound 
   restart, overlap, stop.
 - Level meters for sounds and voice (OBS mixer style).
 - Without an account: local sounds only. Email + 6-digit code sign-in: the shared library.
-  Sharing needs admin approval; trim to at most 15 s; loudness normalized to -16 LUFS.
+  Sharing needs admin approval; trim to at most 15 s; every sound levelled to one loudness.
 - Settings drawer: devices (mic, virtual cable, headset), volumes, hotkeys, account; in-app
   update notice from GitHub releases.
 - Audio never passes through the UI; the UI only sends commands.

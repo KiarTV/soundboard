@@ -8,7 +8,9 @@ mod mixer;
 mod sound;
 
 pub use devices::{DeviceInfo, list_devices};
-pub use encode::{OPUS_RATE, TARGET_LUFS, apply_gain, encode_ogg_opus, loudness_gain_db};
+pub use encode::{
+    OPUS_RATE, PLAY_LUFS, TARGET_LUFS, apply_gain, encode_ogg_opus, level, loudness_gain_db,
+};
 pub use engine::{Engine, EngineConfig, MAX_VOLUME, Volume};
 pub use mixer::PlayMode;
 pub use sound::decode;
